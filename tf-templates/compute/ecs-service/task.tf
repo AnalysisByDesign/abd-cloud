@@ -60,6 +60,10 @@ locals {
         readonlyRootFilesystem = c.readonly_root_filesystem
         stopTimeout            = c.stop_timeout
 
+        # No core dumps, soft or hard (abd-cloud-containers WP-11): a dump is process
+        # memory, secrets included. Always set; the PHP images set 0 too.
+        ulimits = [{ name = "core", softLimit = 0, hardLimit = 0 }]
+
         portMappings = c.port == null ? null : [{
           containerPort = c.port
           hostPort      = local.awsvpc ? c.port : 0
