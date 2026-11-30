@@ -16,6 +16,7 @@ One ECS service on the EC2 cluster (WP-04 ruling 5): one params target per servi
 
 ## Notes
 
+- Every container has core `ulimits` soft and hard 0, with no way to turn it off, so a crash never writes a core dump (abd-cloud-containers WP-11, abd-cloud-packer WP-009). The PHP images also set it in their entrypoint.
 - The ALB, its certificates and its default action belong to other targets (`app.wordpress` and `hosted-sites`); this template only adds a target group and a rule. The ECS hosts' security group already allows the ALB in on the dynamic port range.
 - CI rolls out a new image by registering a revision of the family with the new digest and updating the service, using a role from `security/github-deploy` (`ecs_deploy_roles`). A change to the task definition here registers a new revision, which the service picks up at the next rollout (or with `aws ecs update-service --force-new-deployment` after pointing it at the revision).
 - Earlier revisions stay registered (`skip_destroy`), so rolling back to one is always possible.
