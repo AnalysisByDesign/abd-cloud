@@ -215,6 +215,13 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   docker volume rm abd-runner-docker-1 abd-runner-work-1 abd-runner-sock-1'
 ```
 
+- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux and runs `CI_SLOTS` slots (default 4); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
+
+  ```bash
+  sudo ./abd-mode status
+  sudo ./abd-mode ci          # or imagegen; add --now to skip waiting for running jobs
+  ```
+
 - **Fall back to hosted runners**: stop the daemons, or delete `RUNNER_HEARTBEAT`. Workflows switch once the heartbeat is 15 minutes old.
 - **Upgrade the runner**: GitHub stops sending jobs to runners more than 30 days behind the latest release. Bump it in `abd-cloud-containers`, merge, then repeat step 8. Each slot picks up the new `host` image with its next job.
 - **Upgrade the slot engine**: change `DIND_IMAGE`, then `sudo launchctl kickstart -k` each supervisor while its slot is idle; the engine restarts on the new image with its cache volume intact.

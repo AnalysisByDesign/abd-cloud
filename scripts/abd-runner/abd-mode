@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Switches the abd-dev-001 mini between its two jobs (wp-mini-ci-image-gen-swap).
+#
+#   sudo abd-mode status
+#   sudo abd-mode ci        [--now]   mflux stopped, CI_SLOTS runner slots
+#   sudo abd-mode imagegen  [--now]   IMAGEGEN_SLOTS runner slots, mflux started
+#
+# Run from abd-admin with sudo. Idempotent: switching to the mode the mini is
+# already in changes nothing.
+#
+# --wait (the default) lets a slot's runner finish the job it is running
+# before the slot stops. A slot's supervisor removes its containers the
+# moment it is stopped, so the wait happens here: the slot is stopped only
+# once its runner has no job (no Runner.Worker process). A job assigned in
+# the few seconds between that check and the stop fails and needs a re-run.
+# --now stops slots at once; their jobs fail and need a re-run.
+#
+# The choice survives a reboot: stopped LaunchDaemons are disabled as well as
+# booted out, so launchd does not start them again at boot.
+#
+# The Colima VM's size is not part of the switch. Changing it restarts
+# Colima, which takes the dev stack down with it, so it is set once
+# (/Users/svc-colima/.colima/default/colima.yaml), at a time Dave picks.
+set -euo pipefail
+
+CI_SLOTS="${CI_SLOTS:-4}"
+IMAGEGEN_SLOTS="${IMAGEGEN_SLOTS:-2}"
+
+RUNNER_USER=svc-ghrunner
+RUNNER_HOME="/Users/${RUNNER_USER}"
+RUNNER_DIR="${RUNNER_HOME}/abd-runner"
+DAEMONS=/Library/LaunchDaemons
+SLOT_PREFIX=com.abd.github-runner.supervise
+MFLUX_SERVER=com.tuloxmedia.mflux-server
+MFLUX_WATCHDOG=com.tuloxmedia.mflux-watchdog
+STATE_FILE=/var/db/abd-mode
+POLL_SECONDS=15
+
+log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
+die() { printf 'abd-mode: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    sed -n '4,7p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+# ---- launchd ---------------------------------------------------------------
+
+loaded() { launchctl print "system/$1" >/dev/null 2>&1; }
+
+start_daemon() {
+    local label="$1"
+    [ -f "${DAEMONS}/${label}.plist" ] || die "${DAEMONS}/${label}.plist is missing"
+    launchctl enable "system/${label}"
+    if ! loaded "${label}"; then
+        launchctl bootstrap system "${DAEMONS}/${label}.plist"
+        log "started ${label}"
+    fi
+}
+
+stop_daemon() {
+    local label="$1"
+    if loaded "${label}"; then
+        launchctl bootout "system/${label}" 2>/dev/null || true
+        log "stopped ${label}"
+    fi
+    launchctl disable "system/${label}"
+}
+
+# ---- runner slots ------------------------------------------------------------
+
+# docker as the runner account, with its DOCKER_HOST from abd-runner.env.
+rdocker() {
+    sudo -u "${RUNNER_USER}" -H bash -c '. "$0/lib.sh" >/dev/null && docker "$@"' "${RUNNER_DIR}" "$@"
+}
+
+# The highest slot that has a supervisor plist.
+installed_slots() {
+    local n=0 f
+    for f in "${DAEMONS}/${SLOT_PREFIX}"-*.plist; do
+        [ -e "${f}" ] || continue
+        f="${f##*-}"
+        f="${f%.plist}"
+        [ "${f}" -gt "${n}" ] && n="${f}"
+    done
+    echo "${n}"
+}
+
+# Writes slot N's supervisor plist from slot 1's, if it does not exist yet.
+ensure_slot_plist() {
+    local n="$1"
+    local src="${DAEMONS}/${SLOT_PREFIX}-1.plist" dst="${DAEMONS}/${SLOT_PREFIX}-${n}.plist"
+    [ -f "${dst}" ] && return 0
+    [ -f "${src}" ] || die "${src} is missing, so slot ${n} cannot be created from it"
+    cp "${src}" "${dst}"
+    plutil -replace Label -string "${SLOT_PREFIX}-${n}" "${dst}"
+    plutil -replace ProgramArguments.1 -string "${n}" "${dst}"
+    plutil -replace StandardOutPath -string "${RUNNER_HOME}/Library/Logs/abd-runner/supervise-${n}.log" "${dst}"
+    plutil -replace StandardErrorPath -string "${RUNNER_HOME}/Library/Logs/abd-runner/supervise-${n}.log" "${dst}"
+    chown root:wheel "${dst}"
+    chmod 644 "${dst}"
+    log "created ${dst}"
+}
+
+# A slot is busy while its runner container runs a Runner.Worker, which the
+# runner starts for a job and which exits when the job ends.
+slot_state() {
+    local n="$1"
+    if ! loaded "${SLOT_PREFIX}-${n}"; then
+        echo stopped
+    elif rdocker top "abd-runner-${n}" -eo pid,args 2>/dev/null | grep -q Runner.Worker; then
+        echo busy
+    elif rdocker container inspect "abd-runner-${n}" >/dev/null 2>&1; then
+        echo idle
+    else
+        echo preparing
+    fi
+}
+
+stop_slot() {
+    local n="$1" now="$2" state
+    loaded "${SLOT_PREFIX}-${n}" || { launchctl disable "system/${SLOT_PREFIX}-${n}"; return 0; }
+    if [ "${now}" = no ]; then
+        while [ "$(slot_state "${n}")" = busy ]; do
+            log "slot ${n} is running a job; waiting for it to finish"
+            sleep "${POLL_SECONDS}"
+        done
+    else
+        state="$(slot_state "${n}")"
+        [ "${state}" = busy ] && log "slot ${n} is running a job; stopping it anyway (--now), re-run it"
+    fi
+    stop_daemon "${SLOT_PREFIX}-${n}"
+}
+
+# Runs slots 1..want and stops the rest.
+set_slots() {
+    local want="$1" now="$2" top n
+    top="$(installed_slots)"
+    n="${top}"
+    while [ "${n}" -gt "${want}" ]; do
+        stop_slot "${n}" "${now}"
+        n=$((n - 1))
+    done
+    for ((n = 1; n <= want; n++)); do
+        ensure_slot_plist "${n}"
+        start_daemon "${SLOT_PREFIX}-${n}"
+    done
+}
+
+# ---- modes ---------------------------------------------------------------
+
+mode_ci() {
+    # Watchdog first, or it starts the server again.
+    stop_daemon "${MFLUX_WATCHDOG}"
+    stop_daemon "${MFLUX_SERVER}"
+    set_slots "${CI_SLOTS}" "$1"
+    echo ci >"${STATE_FILE}"
+    log "mode ci: ${CI_SLOTS} runner slots, mflux stopped"
+}
+
+mode_imagegen() {
+    # Free the VM's memory before the model loads.
+    set_slots "${IMAGEGEN_SLOTS}" "$1"
+    start_daemon "${MFLUX_SERVER}"
+    start_daemon "${MFLUX_WATCHDOG}"
+    echo imagegen >"${STATE_FILE}"
+    log "mode imagegen: ${IMAGEGEN_SLOTS} runner slots, mflux started (the model loads on first use)"
+}
+
+status() {
+    local n top mode
+    mode="$(cat "${STATE_FILE}" 2>/dev/null || echo 'unknown (never switched)')"
+    echo "Mode        ${mode}"
+    top="$(installed_slots)"
+    for ((n = 1; n <= top; n++)); do
+        printf 'Slot %-6s %s\n' "${n}" "$(slot_state "${n}")"
+    done
+    printf 'mflux       server %s, watchdog %s\n' \
+        "$(loaded "${MFLUX_SERVER}" && echo running || echo stopped)" \
+        "$(loaded "${MFLUX_WATCHDOG}" && echo running || echo stopped)"
+    printf 'Memory      %s\n' "$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ { print $2 " free" }')"
+    printf 'Swap        %s\n' "$(sysctl -n vm.swapusage | awk '{ print $6 " of " $3 " used" }')"
+}
+
+# ---- main ----------------------------------------------------------------
+
+[ "$#" -ge 1 ] || usage
+cmd="$1"
+shift
+now=no
+for arg in "$@"; do
+    case "${arg}" in
+        --now) now=yes ;;
+        --wait) now=no ;;
+        *) usage ;;
+    esac
+done
+
+case "${cmd}" in
+    status) status ;;
+    ci | imagegen)
+        [ "$(id -u)" -eq 0 ] || die "run with sudo"
+        "mode_${cmd}" "${now}"
+        status
+        ;;
+    *) usage ;;
+esac
