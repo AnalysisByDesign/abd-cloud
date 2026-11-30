@@ -215,7 +215,7 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   docker volume rm abd-runner-docker-1 abd-runner-work-1 abd-runner-sock-1'
 ```
 
-- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux and runs `CI_SLOTS` slots (default 4); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
+- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux and runs `CI_SLOTS` slots (default 6); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
 
   ```bash
   sudo ./abd-mode status
