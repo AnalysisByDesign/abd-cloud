@@ -60,6 +60,44 @@ variable "alb_ingress_cidr" {
   default     = "0.0.0.0/0"
 }
 
+variable "alb_access_logs_bucket" {
+  description = "S3 bucket for the ALB's access logs (SSE-S3, with an ELB log delivery bucket policy). Empty disables access logging"
+  type        = string
+  default     = ""
+}
+
+variable "alb_access_logs_prefix" {
+  description = "Key prefix for the ALB's access logs, e.g. alb/<load balancer name>"
+  type        = string
+  default     = ""
+}
+
+variable "alb_drop_invalid_header_fields" {
+  description = "Have the ALB drop HTTP headers with invalid names (anything but letters, digits and hyphens)"
+  type        = bool
+  default     = false
+}
+
+variable "alb_default_not_found" {
+  description = "Answer requests that match no listener rule with a fixed 404 instead of forwarding them to this ASG. List the hosts this ASG serves in alb_host_rules"
+  type        = bool
+  default     = false
+}
+
+variable "alb_host_rules" {
+  description = "Host-header listener rules that forward to this ASG's target group. At most five host names per rule (wildcards such as *.example.com allowed); priorities must be free on the HTTPS listener"
+  type = list(object({
+    priority = number
+    hosts    = list(string)
+  }))
+  default = []
+
+  validation {
+    condition     = alltrue([for r in var.alb_host_rules : length(r.hosts) >= 1 && length(r.hosts) <= 5])
+    error_message = "Each alb_host_rules entry needs one to five host names."
+  }
+}
+
 # ============================================================================================
 #                                    launch Configuration
 # ============================================================================================

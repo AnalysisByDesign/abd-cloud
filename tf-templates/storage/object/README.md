@@ -51,6 +51,7 @@ No resources.
 | <a name="input_management_ingress_locations"></a> [management\_ingress\_locations](#input\_management\_ingress\_locations) | List of CIDR ranges for private ingress to resources | `list(string)` | `[]` | no |
 | <a name="input_policy_file"></a> [policy\_file](#input\_policy\_file) | Policy template file to apply to the bucket | `string` | `"blank.tpl.json"` | no |
 | <a name="input_policy_folder"></a> [policy\_folder](#input\_policy\_folder) | Folder containing policy templates to apply to the bucket | `string` | `"./files"` | no |
+| <a name="input_policy_vars"></a> [policy\_vars](#input\_policy\_vars) | Extra values for the policy template, on top of s3\_name and account\_id (e.g. elb\_account\_id for log-delivery.tpl.json) | `map(string)` | `{}` | no |
 | <a name="input_public_apex_domain"></a> [public\_apex\_domain](#input\_public\_apex\_domain) | The public search domain suffix to create a zone for | `string` | n/a | yes |
 | <a name="input_public_sub_domain"></a> [public\_sub\_domain](#input\_public\_sub\_domain) | The public search domain prefix to create a zone for | `string` | `""` | no |
 | <a name="input_public_sub_domains"></a> [public\_sub\_domains](#input\_public\_sub\_domains) | A list of public search domain prefix to create zones for | `list(string)` | `[]` | no |
