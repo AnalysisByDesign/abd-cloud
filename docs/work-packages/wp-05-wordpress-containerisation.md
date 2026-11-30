@@ -99,6 +99,7 @@ Recorded 2026-11-12 (Dave), against the questions in `docs/discovery/wp-05.md`. 
 34. **Platform documentation**: `docs/architecture.md` and `docs/ecs-primer.md` live in `abd-cloud-containers`; abd-cloud builds the infrastructure, and its README links there (Dave, 2026-11-14).
 35. **Close-out**: the weekly host refresh is taken as proven by the rollouts already run, so WP-05 does not wait for 2026-11-18. daverix.uk's redirect moves to the ALB through the `hosted-sites` target's `redirect_to` (ruling 10). The old host stays until Tulox has moved; then its ASG is retired and the ECS hosts grow to fill the reserved instance quota (Dave, 2026-11-14).
 36. **Scope item 5 dropped**: the old host keeps its boot-time updates for the moved sites until it is retired, and they go with it. That also keeps its copies current for the runbook's rollback to the old host (Dave, 2026-11-14).
+37. **Rebuild cadence and retention**: site plugins and themes rebuild nightly; PHP, Debian and WordPress core weekly (WP-03 ruling 26), or by hand. Site repositories keep 14 dated images, two weeks of rollback (Dave, 2026-11-12; recorded 2026-11-30 from an unmerged branch).
 
 ## Status
 
