@@ -5,6 +5,11 @@
 #   sudo abd-mode ci        [--now]   mflux stopped, CI_SLOTS runner slots
 #   sudo abd-mode imagegen  [--now]   IMAGEGEN_SLOTS runner slots, mflux started
 #
+# mflux here means the server, its watchdog and the image workers that feed
+# it (MFLUX_WORKERS). The workers stop with the server so none of them claims
+# a job it cannot generate: a claimed job released for want of a server
+# counts as a failed attempt on the platform.
+#
 # Run from abd-admin with sudo. Idempotent: switching to the mode the mini is
 # already in changes nothing.
 #
@@ -33,6 +38,9 @@ DAEMONS=/Library/LaunchDaemons
 SLOT_PREFIX=com.abd.github-runner.supervise
 MFLUX_SERVER=com.tuloxmedia.mflux-server
 MFLUX_WATCHDOG=com.tuloxmedia.mflux-watchdog
+# The production worker was removed on 2026-11-30 (production images run on
+# the AWS Batch fleet). A worker whose plist is absent is skipped.
+MFLUX_WORKERS="${MFLUX_WORKERS:-com.tuloxmedia.mflux-worker-dev com.tuloxmedia.mflux-worker-dr}"
 STATE_FILE=/var/db/abd-mode
 POLL_SECONDS=15
 
@@ -65,6 +73,34 @@ stop_daemon() {
         log "stopped ${label}"
     fi
     launchctl disable "system/${label}"
+}
+
+start_workers() {
+    local label
+    for label in ${MFLUX_WORKERS}; do
+        if [ -f "${DAEMONS}/${label}.plist" ]; then
+            start_daemon "${label}"
+        else
+            log "skipped ${label}: no plist"
+        fi
+    done
+}
+
+stop_workers() {
+    local label
+    for label in ${MFLUX_WORKERS}; do
+        [ -f "${DAEMONS}/${label}.plist" ] || continue
+        stop_daemon "${label}"
+    done
+}
+
+workers_state() {
+    local label out=""
+    for label in ${MFLUX_WORKERS}; do
+        [ -f "${DAEMONS}/${label}.plist" ] || continue
+        out="${out:+${out}, }${label##*.}: $(loaded "${label}" && echo running || echo stopped)"
+    done
+    echo "${out:-none installed}"
 }
 
 # ---- runner slots ------------------------------------------------------------
@@ -150,7 +186,9 @@ set_slots() {
 # ---- modes ---------------------------------------------------------------
 
 mode_ci() {
-    # Watchdog first, or it starts the server again.
+    # Workers first, so none claims a job the server is about to drop;
+    # then the watchdog, or it starts the server again.
+    stop_workers
     stop_daemon "${MFLUX_WATCHDOG}"
     stop_daemon "${MFLUX_SERVER}"
     set_slots "${CI_SLOTS}" "$1"
@@ -163,6 +201,7 @@ mode_imagegen() {
     set_slots "${IMAGEGEN_SLOTS}" "$1"
     start_daemon "${MFLUX_SERVER}"
     start_daemon "${MFLUX_WATCHDOG}"
+    start_workers
     echo imagegen >"${STATE_FILE}"
     log "mode imagegen: ${IMAGEGEN_SLOTS} runner slots, mflux started (the model loads on first use)"
 }
@@ -178,6 +217,7 @@ status() {
     printf 'mflux       server %s, watchdog %s\n' \
         "$(loaded "${MFLUX_SERVER}" && echo running || echo stopped)" \
         "$(loaded "${MFLUX_WATCHDOG}" && echo running || echo stopped)"
+    printf 'Workers     %s\n' "$(workers_state)"
     printf 'Memory      %s\n' "$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ { print $2 " free" }')"
     printf 'Swap        %s\n' "$(sysctl -n vm.swapusage | awk '{ print $6 " of " $3 " used" }')"
 }
