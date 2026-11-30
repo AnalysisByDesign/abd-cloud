@@ -23,7 +23,7 @@
 # (/Users/svc-colima/.colima/default/colima.yaml), at a time Dave picks.
 set -euo pipefail
 
-CI_SLOTS="${CI_SLOTS:-4}"
+CI_SLOTS="${CI_SLOTS:-6}"
 IMAGEGEN_SLOTS="${IMAGEGEN_SLOTS:-2}"
 
 RUNNER_USER=svc-ghrunner
