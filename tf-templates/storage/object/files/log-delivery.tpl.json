@@ -1,0 +1,43 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::${s3_name}",
+        "arn:aws:s3:::${s3_name}/*"
+      ],
+      "Condition": {
+        "Bool": {
+          "aws:SecureTransport": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ElbLogDeliveryRegionalAccount",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "arn:aws:iam::${elb_account_id}:root"
+      },
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::${s3_name}/alb/*/AWSLogs/${account_id}/*"
+    },
+    {
+      "Sid": "ElbLogDeliveryService",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "logdelivery.elasticloadbalancing.amazonaws.com"
+      },
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::${s3_name}/alb/*/AWSLogs/${account_id}/*",
+      "Condition": {
+        "ArnLike": {
+          "aws:SourceArn": "arn:aws:elasticloadbalancing:*:${account_id}:loadbalancer/*"
+        }
+      }
+    }
+  ]
+}

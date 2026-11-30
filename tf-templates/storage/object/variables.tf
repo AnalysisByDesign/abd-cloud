@@ -104,3 +104,9 @@ variable "policy_file" {
   type        = string
   default     = "blank.tpl.json"
 }
+
+variable "policy_vars" {
+  description = "Extra values for the policy template, on top of s3_name and account_id (e.g. elb_account_id for log-delivery.tpl.json)"
+  type        = map(string)
+  default     = {}
+}

@@ -74,6 +74,7 @@ Provisions a complete EC2-based application tier: launch template, Auto Scaling 
 | [aws_iam_role_policy_attachment.attach_ecs_instance](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.attach_policy](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_role_policy_attachment.attach_ssm_core](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
+| [aws_lb_listener_rule.asg_hosts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lb_listener_rule) | resource |
 | [aws_scheduler_schedule.instance_refresh](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/scheduler_schedule) | resource |
 | [aws_ami.this](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/ami) | data source |
 | [aws_caller_identity.current](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/caller_identity) | data source |
@@ -98,8 +99,13 @@ Provisions a complete EC2-based application tier: launch template, Auto Scaling 
 | <a name="input_account_name"></a> [account\_name](#input\_account\_name) | n/a | `string` | n/a | yes |
 | <a name="input_acct_target"></a> [acct\_target](#input\_acct\_target) | Target AWS account to build infrastructure into | `string` | n/a | yes |
 | <a name="input_acct_target_role"></a> [acct\_target\_role](#input\_acct\_target\_role) | Role in target account to assume when building infrastructure | `string` | `"terraform"` | no |
+| <a name="input_alb_access_logs_bucket"></a> [alb\_access\_logs\_bucket](#input\_alb\_access\_logs\_bucket) | S3 bucket for the ALB's access logs (SSE-S3, with an ELB log delivery bucket policy). Empty disables access logging | `string` | `""` | no |
+| <a name="input_alb_access_logs_prefix"></a> [alb\_access\_logs\_prefix](#input\_alb\_access\_logs\_prefix) | Key prefix for the ALB's access logs, e.g. alb/<load balancer name> | `string` | `""` | no |
+| <a name="input_alb_default_not_found"></a> [alb\_default\_not\_found](#input\_alb\_default\_not\_found) | Answer requests that match no listener rule with a fixed 404 instead of forwarding them to this ASG. List the hosts this ASG serves in alb\_host\_rules | `bool` | `false` | no |
+| <a name="input_alb_drop_invalid_header_fields"></a> [alb\_drop\_invalid\_header\_fields](#input\_alb\_drop\_invalid\_header\_fields) | Have the ALB drop HTTP headers with invalid names (anything but letters, digits and hyphens) | `bool` | `false` | no |
 | <a name="input_alb_health_check_path"></a> [alb\_health\_check\_path](#input\_alb\_health\_check\_path) | The path to test for the health-check | `string` | `"/"` | no |
 | <a name="input_alb_health_check_status"></a> [alb\_health\_check\_status](#input\_alb\_health\_check\_status) | The return code for the health-check | `string` | `"200,301,302"` | no |
+| <a name="input_alb_host_rules"></a> [alb\_host\_rules](#input\_alb\_host\_rules) | Host-header listener rules that forward to this ASG's target group. At most five host names per rule (wildcards such as *.example.com allowed); priorities must be free on the HTTPS listener | <pre>list(object({<br/>    priority = number<br/>    hosts    = list(string)<br/>  }))</pre> | `[]` | no |
 | <a name="input_alb_ingress_cidr"></a> [alb\_ingress\_cidr](#input\_alb\_ingress\_cidr) | The ingress CIDR range for access to the load balancer | `string` | `"0.0.0.0/0"` | no |
 | <a name="input_alerts_topic_name"></a> [alerts\_topic\_name](#input\_alerts\_topic\_name) | Name of the SNS topic the alarms notify (set account-wide by the account template params) | `string` | `""` | no |
 | <a name="input_asg_ami_image_glob"></a> [asg\_ami\_image\_glob](#input\_asg\_ami\_image\_glob) | The EC2 AMI image name to search for (not needed with asg\_ami\_ssm\_parameter) | `string` | `""` | no |
