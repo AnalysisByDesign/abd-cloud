@@ -496,10 +496,13 @@ jobs:
           - baltihot.co.uk
           - blacklit.uk
           - copperkarahi.co.uk
+          - copper-karahi.co.uk
           - daverix.uk
           - daverix.ai
+          - jade-ladle.co.uk
           - oranjj.uk
           - rixinteriors.co.uk
+          - tin-fryer.co.uk
           - abd.training
     steps:
       - uses: actions/checkout@v4
