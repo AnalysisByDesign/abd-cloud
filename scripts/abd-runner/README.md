@@ -23,7 +23,7 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 |---|---|---|---|
 | `com.abd.github-runner.supervise-<n>` | `abd-runner-supervise <n>` | KeepAlive, one per slot | Starts the slot's engine if needed, resets the slot, checks disk (Sizing, Disk), mints a just-in-time config through the GitHub App, runs one runner for one job, repeats |
 | `com.abd.github-runner.heartbeat` | `abd-runner-heartbeat` | every 5 min | If a runner with our labels is online, the shared engine answers and the Mac has `HOST_MIN_FREE_GB` free, writes the Unix time to `RUNNER_HEARTBEAT` |
-| `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside each slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
+| `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside every running slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac or the VM disk is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
 
 `lib.sh` holds settings, the App JWT and the API helper. `install.sh` installs and removes the daemons.
 
@@ -197,8 +197,11 @@ The Colima VM's disk is a sparse file on the Mac's data volume (`HOST_DATA_PATH`
 
 | Setting | Default | Effect |
 |---|---|---|
-| `SLOT_CACHE_MAX_GB` | 12 | Before each job, a slot whose image and build cache is larger empties it and runs `fstrim`, which hands the freed blocks back to macOS |
+| `SLOT_CACHE_MAX_GB` | 6 | Before each job, a slot whose image and build cache is larger empties it and runs `fstrim`, which hands the freed blocks back to macOS. Was 12 until 2026-12-10: six slots at 12 GB is more than the 60 GB VM disk |
 | `HOST_MIN_FREE_GB` | 25 | Below this, a slot empties its cache; if the Mac is still below, it takes no jobs and the heartbeat stops refreshing, so workflows fall back to hosted runners within 15 minutes |
+| `VM_MIN_FREE_GB` | 10 | The same for the Colima VM's own disk, read inside the slot's engine (`df /var/lib/docker`) |
+
+The VM's disk has a fixed size as well (`disk` in `colima.yaml`, 60 GB on abd-dev-001), shared by every slot's cache and the dev stack, so it can fill while the Mac has room. On 2026-12-10 it reached 98% (1.2 GB free) with the Mac at 49 GB free: the slots held 41 GB between them, slots 5 and 6 had never been swept because the daily prune looped over `RUNNER_COUNT` (4) rather than the six running slots, and a Tulox job's `npm ci` failed with `ENOSPC`. Keep `SLOT_CACHE_MAX_GB` times the slot count, plus the dev stack (about 14 GB), plus `VM_MIN_FREE_GB`, under the VM disk. The daily prune now sweeps every running slot.
 
 mflux's models (about 80 GB) share the volume; keep at least `HOST_MIN_FREE_GB` plus two slots' caps free beyond them.
 

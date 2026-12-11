@@ -11,7 +11,8 @@ ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-${HOME}/etc/abd-runner.env}"
 : "${CONTAINER_NAME:=abd-runner}" "${CACHE_VOLUME:=abd-runner-cache}"
 : "${DIND_IMAGE:=docker:29.9.2-dind}" "${DIND_MEMORY:=2g}" "${DIND_CPUS:=2}"
 : "${RUNNER_MEMORY:=1536m}" "${RUNNER_CPUS:=2}"
-: "${SLOT_CACHE_MAX_GB:=12}" "${HOST_MIN_FREE_GB:=25}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
+: "${SLOT_CACHE_MAX_GB:=6}" "${HOST_MIN_FREE_GB:=25}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
+: "${VM_MIN_FREE_GB:=10}"
 export DOCKER_HOST
 
 GH_API=https://api.github.com
@@ -23,6 +24,19 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
 # room long after macOS has run out; when macOS is full the VM sees I/O
 # errors, not "disk full" (2026-11-12). This is the number that matters.
 host_free_gb() { df -Pk "${HOST_DATA_PATH}" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+
+# Free space on the Colima VM's own disk, in whole GB, read from inside a
+# slot's engine container (its /var/lib/docker volume lives on that disk).
+# The VM disk has a fixed size (colima.yaml `disk`, 60 GB on abd-dev-001)
+# shared by every slot and the dev stack, so it can fill while the Mac has
+# plenty free: on 2026-12-10 it reached 98% with the Mac at 49 GB free and
+# npm failed with ENOSPC inside a job. Both numbers are checked.
+#   vm_free_gb <dind container>
+vm_free_gb() { docker exec "$1" df -Pk /var/lib/docker | awk 'NR == 2 { print int($4 / 1048576) }'; }
+
+# The slots' engine containers that are running now, whatever the slot
+# count (abd-mode runs CI_SLOTS, which may differ from RUNNER_COUNT).
+running_dinds() { docker ps --format '{{.Names}}' | grep -E "^${CONTAINER_NAME}-dind-[0-9]+$" | sort -V || true; }
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 
