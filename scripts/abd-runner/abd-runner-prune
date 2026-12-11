@@ -7,9 +7,11 @@
 # stopped containers) and superseded runner images, and does the rest
 # inside each slot's private engine.
 #
-# Per slot, always: dangling images and build cache older than a week. Only
-# when the slot's cache is over SLOT_CACHE_MAX_GB or the Mac has less than
-# HOST_MIN_FREE_GB free: every image in that engine. Then the freed blocks
+# Per running slot (every slot engine that is up, not 1..RUNNER_COUNT, since
+# abd-mode can run more), always: dangling images and build cache older than
+# a week. Only when the slot's cache is over SLOT_CACHE_MAX_GB, the Mac has
+# less than HOST_MIN_FREE_GB free or the VM disk less than VM_MIN_FREE_GB:
+# every image in that engine. Then the freed blocks
 # are trimmed back to macOS. (Docker's "until" filter is image creation
 # time, not last use, so an age filter would drop images such as mysql that
 # jobs pull every day. The VM disk's own percentage is no guide: it is a
@@ -26,18 +28,15 @@ slot_docker=unix:///var/run/dind/docker.sock
 docker container prune -f --filter label=com.abd.github-runner
 docker image prune -f --filter label=org.opencontainers.image.title=abd/github-runner
 
-for slot in $(seq 1 "${RUNNER_COUNT}"); do
-    dind="${CONTAINER_NAME}-dind-${slot}"
-    if [ "$(docker container inspect -f '{{.State.Running}}' "${dind}" 2>/dev/null)" != true ]; then
-        log "slot ${slot}: ${dind} not running; skipped"
-        continue
-    fi
+for dind in $(running_dinds); do
+    slot="${dind##*-}"
     in_dind() { docker exec -e DOCKER_HOST="${slot_docker}" "${dind}" sh -c "$1"; }
     in_dind 'docker image prune -f >/dev/null; docker builder prune -f --filter until=168h >/dev/null'
     used="$(in_dind 'du -sk /var/lib/docker' | awk '{ print int($1 / 1048576) }')"
     free="$(host_free_gb)"
-    log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB})"
-    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
+    vmfree="$(vm_free_gb "${dind}")"
+    log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}), VM ${vmfree} GB free (minimum ${VM_MIN_FREE_GB})"
+    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ] || [ "${vmfree}" -lt "${VM_MIN_FREE_GB}" ]; then
         in_dind 'docker image prune -a -f; docker builder prune -a -f'
     fi
     in_dind 'fstrim -v /var/lib/docker' || log "slot ${slot}: fstrim failed"

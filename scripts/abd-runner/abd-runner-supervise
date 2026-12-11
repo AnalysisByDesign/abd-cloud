@@ -25,10 +25,11 @@
 # container a job starts in it.
 #
 # Disk: before each job the slot's image cache is emptied if it exceeds
-# SLOT_CACHE_MAX_GB or the Mac has less than HOST_MIN_FREE_GB free, and the
-# freed blocks are trimmed back to macOS. While the Mac stays below the
-# minimum the slot takes no jobs, so the heartbeat lapses and workflows fall
-# back to hosted runners.
+# SLOT_CACHE_MAX_GB, the Mac has less than HOST_MIN_FREE_GB free, or the
+# Colima VM's own disk has less than VM_MIN_FREE_GB free, and the freed
+# blocks are trimmed back to macOS. While either is still below its minimum
+# the slot takes no jobs, so the heartbeat lapses and workflows fall back to
+# hosted runners.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -109,20 +110,27 @@ trim_slot() {
     in_dind 'fstrim -v /var/lib/docker' 2>&1 | sed "s/^/slot ${slot}: /" || log "slot ${slot}: fstrim failed"
 }
 
-# Empties the slot's image and build cache when it is over its cap or the
-# Mac is short of space. Returns non-zero while the Mac is still short.
+# Empties the slot's image and build cache when it is over its cap, or the
+# Mac or the VM disk is short of space. Returns non-zero while either is
+# still short.
 check_disk() {
-    local used free
+    local used free vmfree
     used="$(slot_used_gb)"
     free="$(host_free_gb)"
-    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
-        log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}); emptying the cache"
+    vmfree="$(vm_free_gb "${dind}")"
+    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ] || [ "${vmfree}" -lt "${VM_MIN_FREE_GB}" ]; then
+        log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}), VM ${vmfree} GB free (minimum ${VM_MIN_FREE_GB}); emptying the cache"
         in_dind 'docker image prune -af >/dev/null; docker builder prune -af >/dev/null' || true
         trim_slot
         free="$(host_free_gb)"
+        vmfree="$(vm_free_gb "${dind}")"
     fi
     if [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
         log "slot ${slot}: Mac has ${free} GB free (minimum ${HOST_MIN_FREE_GB}); taking no jobs"
+        return 1
+    fi
+    if [ "${vmfree}" -lt "${VM_MIN_FREE_GB}" ]; then
+        log "slot ${slot}: VM disk has ${vmfree} GB free (minimum ${VM_MIN_FREE_GB}); taking no jobs"
         return 1
     fi
 }
