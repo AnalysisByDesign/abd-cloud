@@ -197,7 +197,7 @@ The regional ACL `abd-wordpress-alb` protects **both Tulox and the WordPress sit
 **Overrides that stay in count, with the reason:**
 - CommonRuleSet `SizeRestrictions_BODY`: **permanent.** The ALB WAF reads only 8 KB of a body. Tulox imagery callbacks (472 in 12 days, Python-urllib from AWS), media uploads and block-editor saves are all bigger.
 - CommonRuleSet `CrossSiteScripting_BODY`: until editors other than Dave have been seen. WordPress posts contain HTML.
-- CommonRuleSet `UserAgent_BadBots_HEADER`: it flags **AhrefsBot**. Keep counting it if you want Ahrefs to crawl (useful for the online presence reviews); otherwise remove the override.
+- CommonRuleSet `UserAgent_BadBots_HEADER`: it flags **AhrefsBot**. **Permanent (Dave, 14 Dec 2026):** Ahrefs stays allowed to crawl, which keeps its SEO data available for the Tulox online presence reviews.
 - SQLiRuleSet `SQLiExtendedPatterns_BODY`: 108 hits on `/wp-json/batch/v1`, which the block editor also uses.
 
 **Why it's safe:** every group is in count today, and so is the rate limit, so removing three groups changes no request's outcome.
@@ -243,7 +243,7 @@ Required: today the ACL blocks only `xmlrpc.php`, so we pay for monitoring, not 
 |---|---|---|---|
 | 1 | `rate-limit-logins`, `AmazonIpReputationList`, `WordPressRuleSet` | about 86k | none on app paths. The 9 IP-reputation hits on `analysisbydesign.co.uk/wp-login.php` with a Pixel 7a user agent are a bot: a Dutch hosting IP doing GET then POST on the login page, and Dave has no Android phone (checked 14 Dec). The Samsung SM-X230 kiosk tablet (about 111k requests, mostly from 84.9.99.78 plus mobile-data IPs) matched no rule at all |
 | 2 | `KnownBadInputsRuleSet`, `PHPRuleSet` | about 27k | none. The 3 PHP hits on Tulox `/livewire-*/update` were python-requests RCE probes |
-| 3 | `CommonRuleSet`, `SQLiRuleSet` (with the step 7 overrides still in count) | about 28k | AhrefsBot only, kept in count by its override |
+| 3 | `CommonRuleSet`, `SQLiRuleSet` (with the step 7 overrides still in count) | about 28k | AhrefsBot only, kept in count permanently by its override |
 
 After wave 3, set `managed_rules_mode = "enforce"` and drop the per-group `mode` lines, so new groups default to blocking. Then review the remaining count overrides after a month of logs.
 
