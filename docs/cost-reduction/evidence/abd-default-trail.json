@@ -1,0 +1,65 @@
+{
+  "captured": "2026-12-16",
+  "note": "Saved before deleting the trail (cost reduction plan, step 2). Recreate with create-trail, put-event-selectors, put-insight-selectors and add-tags from these values.",
+  "trail": {
+    "Name": "abd-default",
+    "S3BucketName": "abd-cloudtrail",
+    "IncludeGlobalServiceEvents": true,
+    "IsMultiRegionTrail": true,
+    "HomeRegion": "eu-west-1",
+    "TrailARN": "arn:aws:cloudtrail:eu-west-1:813984516777:trail/abd-default",
+    "LogFileValidationEnabled": true,
+    "HasCustomEventSelectors": true,
+    "HasInsightSelectors": false,
+    "IsOrganizationTrail": false
+  },
+  "status": {
+    "IsLogging": true,
+    "LatestDeliveryError": "NoSuchBucket",
+    "LatestDeliveryTime": "2019-04-05T07:27:38.201000+01:00",
+    "StartLoggingTime": "2018-06-04T21:40:58.800000+01:00",
+    "LatestDigestDeliveryTime": "2019-04-05T07:05:41.012000+01:00",
+    "LatestDigestDeliveryError": "The specified bucket does not exist",
+    "LatestDeliveryAttemptTime": "2026-12-16T23:47:48Z",
+    "LatestNotificationAttemptTime": "",
+    "LatestNotificationAttemptSucceeded": "",
+    "LatestDeliveryAttemptSucceeded": "2019-04-05T06:27:38Z",
+    "TimeLoggingStarted": "2018-06-04T20:40:58Z",
+    "TimeLoggingStopped": ""
+  },
+  "event_selectors": {
+    "TrailARN": "arn:aws:cloudtrail:eu-west-1:813984516777:trail/abd-default",
+    "EventSelectors": [
+      {
+        "ReadWriteType": "All",
+        "IncludeManagementEvents": true,
+        "DataResources": [
+          {
+            "Type": "AWS::S3::Object",
+            "Values": [
+              "arn:aws:s3"
+            ]
+          },
+          {
+            "Type": "AWS::Lambda::Function",
+            "Values": [
+              "arn:aws:lambda"
+            ]
+          }
+        ],
+        "ExcludeManagementEventSources": []
+      }
+    ]
+  },
+  "insight_selectors": {
+    "error": "aws: [ERROR]: An error occurred (InsightNotEnabledException) when calling the GetInsightSelectors operation: Trail arn:aws:cloudtrail:eu-west-1:813984516777:trail/abd-default does not have Insights enabled. Edit the trail settings to enable Insights, and then try the operation again."
+  },
+  "tags": {
+    "ResourceTagList": [
+      {
+        "ResourceId": "arn:aws:cloudtrail:eu-west-1:813984516777:trail/abd-default",
+        "TagsList": []
+      }
+    ]
+  }
+}

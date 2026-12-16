@@ -57,6 +57,8 @@ This template must be applied before any other template in the account, as other
 | [aws_iam_role.github_actions_terraform](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role) | resource |
 | [aws_iam_role_policy_attachment.github_actions_terraform](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy_attachment) | resource |
 | [aws_iam_service_linked_role.es](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_service_linked_role) | resource |
+| [aws_rbin_rule.ebs_snapshot](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/rbin_rule) | resource |
+| [aws_rbin_rule.ec2_image](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/rbin_rule) | resource |
 | [aws_route53_record.apex](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/route53_record) | resource |
 | [aws_sns_topic.alerts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic) | resource |
 | [aws_sns_topic_policy.alerts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/sns_topic_policy) | resource |
@@ -97,6 +99,7 @@ This template must be applied before any other template in the account, as other
 | <a name="input_docker_repository_policy_file"></a> [docker\_repository\_policy\_file](#input\_docker\_repository\_policy\_file) | Policy template file to apply to the bucket | `string` | `"docker-repo-14-day-expire.tpl.json"` | no |
 | <a name="input_docker_repository_policy_folder"></a> [docker\_repository\_policy\_folder](#input\_docker\_repository\_policy\_folder) | Folder containing policy templates to apply to the bucket | `string` | `"./files"` | no |
 | <a name="input_docker_repository_required"></a> [docker\_repository\_required](#input\_docker\_repository\_required) | Defines whether we need to build a Docker repository in this account | `bool` | `false` | no |
+| <a name="input_enable_recycle_bin"></a> [enable\_recycle\_bin](#input\_enable\_recycle\_bin) | Create Recycle Bin rules that keep deleted EBS snapshots and AMIs in this region for recycle\_bin\_retention\_days | `bool` | `false` | no |
 | <a name="input_github_actions_role_name"></a> [github\_actions\_role\_name](#input\_github\_actions\_role\_name) | Name of the IAM role assumed by GitHub Actions via OIDC | `string` | `"github-actions-terraform"` | no |
 | <a name="input_github_org"></a> [github\_org](#input\_github\_org) | GitHub organisation name — set to enable OIDC role creation (management account only) | `string` | `""` | no |
 | <a name="input_github_repos"></a> [github\_repos](#input\_github\_repos) | Specific repo slugs within github\_org permitted to assume the OIDC role | `list(string)` | `[]` | no |
@@ -110,6 +113,7 @@ This template must be applied before any other template in the account, as other
 | <a name="input_public_sub_domain"></a> [public\_sub\_domain](#input\_public\_sub\_domain) | The public search domain prefix to create a zone for | `string` | `""` | no |
 | <a name="input_public_sub_domains"></a> [public\_sub\_domains](#input\_public\_sub\_domains) | A list of public search domain prefix to create zones for | `list(string)` | `[]` | no |
 | <a name="input_r53_tags"></a> [r53\_tags](#input\_r53\_tags) | Additional tags for the Route53 Entries | `map(string)` | <pre>{<br/>  "Component": "account"<br/>}</pre> | no |
+| <a name="input_recycle_bin_retention_days"></a> [recycle\_bin\_retention\_days](#input\_recycle\_bin\_retention\_days) | Days a deleted EBS snapshot or AMI stays in the Recycle Bin before it is gone for good | `number` | `7` | no |
 | <a name="input_remote_access_description"></a> [remote\_access\_description](#input\_remote\_access\_description) | The IAM policy describing cross account role assumption | `string` | `"Role used by automation"` | no |
 | <a name="input_remote_access_name"></a> [remote\_access\_name](#input\_remote\_access\_name) | The IAM policy describing cross account role assumption | `string` | `"automation"` | no |
 | <a name="input_remote_automation_hub"></a> [remote\_automation\_hub](#input\_remote\_automation\_hub) | Is this account the remote automation hub for automation | `bool` | `false` | no |
