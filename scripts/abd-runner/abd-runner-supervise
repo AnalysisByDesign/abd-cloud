@@ -28,10 +28,12 @@
 # which jobs leave behind and nothing reuses, and trims the freed blocks back
 # to macOS. Before each job the slot's image cache is emptied if it exceeds
 # SLOT_CACHE_MAX_GB, the Mac has less than HOST_MIN_FREE_GB free, or the
-# Colima VM's own disk has less than VM_MIN_FREE_GB free. While either stays
-# below its minimum the slot takes no jobs, so the heartbeat lapses and
-# workflows fall back to hosted runners. The daily abd-runner-prune stays as
-# the backstop.
+# Colima VM's own disk has less than VM_MIN_FREE_GB free. If that is not
+# enough, the slot also empties the cache of every other idle slot, since
+# the storage is shared. Only while the Mac or the VM is still short after
+# all that does the slot take no jobs: jobs then queue, and moving CI to
+# hosted runners (the CI_RUNNER variable, tulox#1614) is Dave's last resort,
+# never automatic. The daily abd-runner-prune stays as the backstop.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -125,6 +127,26 @@ prune_after_job() {
     trim_slot
 }
 
+# Still short after emptying its own cache: empties the image and build
+# cache of every other slot whose runner is not running a job. An image a
+# running container uses is never removed by prune, so a slot that starts a
+# job meanwhile keeps what it needs.
+empty_idle_slots() {
+    local other n
+    log "slot ${slot}: still short of space; emptying the cache of the other idle slots"
+    # Every slot engine running, not RUNNER_COUNT: abd-mode changes the count.
+    for other in $(docker ps --format '{{.Names}}' --filter "name=^${CONTAINER_NAME}-dind-"); do
+        n="${other##*-}"
+        [ "${n}" = "${slot}" ] && continue
+        if [ "$(docker container inspect -f '{{.State.Running}}' "${CONTAINER_NAME}-${n}" 2>/dev/null)" = true ]; then
+            continue
+        fi
+        docker exec -e DOCKER_HOST="${slot_docker}" "${other}" \
+            sh -c 'docker image prune -af >/dev/null; docker builder prune -af >/dev/null' 2>/dev/null || true
+    done
+    trim_slot
+}
+
 # Empties the slot's image and build cache when it is over its cap, or the
 # Mac or the VM is short of space. Returns non-zero while either is still
 # short.
@@ -138,6 +160,11 @@ check_disk() {
         log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}), VM ${vm_free} GB free (minimum ${VM_MIN_FREE_GB}); emptying the cache"
         in_dind 'docker image prune -af >/dev/null; docker builder prune -af >/dev/null' || true
         trim_slot
+        free="$(host_free_gb)"
+        vm_free="$(vm_free_gb)"
+    fi
+    if [ "${free}" -lt "${HOST_MIN_FREE_GB}" ] || [ "${vm_free}" -lt "${VM_MIN_FREE_GB}" ]; then
+        empty_idle_slots
         free="$(host_free_gb)"
         vm_free="$(vm_free_gb)"
     fi
