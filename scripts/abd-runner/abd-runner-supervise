@@ -24,11 +24,14 @@
 # Memory and CPU are capped per container; the engine's cap covers every
 # container a job starts in it.
 #
-# Disk: before each job the slot's image cache is emptied if it exceeds
-# SLOT_CACHE_MAX_GB or the Mac has less than HOST_MIN_FREE_GB free, and the
-# freed blocks are trimmed back to macOS. While the Mac stays below the
-# minimum the slot takes no jobs, so the heartbeat lapses and workflows fall
-# back to hosted runners.
+# Disk: after each job the slot drops its build cache and dangling images,
+# which jobs leave behind and nothing reuses, and trims the freed blocks back
+# to macOS. Before each job the slot's image cache is emptied if it exceeds
+# SLOT_CACHE_MAX_GB, the Mac has less than HOST_MIN_FREE_GB free, or the
+# Colima VM's own disk has less than VM_MIN_FREE_GB free. While either stays
+# below its minimum the slot takes no jobs, so the heartbeat lapses and
+# workflows fall back to hosted runners. The daily abd-runner-prune stays as
+# the backstop.
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
@@ -102,6 +105,11 @@ reset_slot() {
 # Size of the slot's engine data (image cache, build cache), in whole GB.
 slot_used_gb() { in_dind 'du -sk /var/lib/docker' | awk '{ print int($1 / 1048576) }'; }
 
+# Free space on the Colima VM's disk, in whole GB, as the slot's engine sees
+# it. The VM's disk has a fixed size, shared by every slot and the dev stack,
+# so it can fill while the Mac still has room (2026-12-16, 2026-12-17).
+vm_free_gb() { in_dind 'df -Pk /var/lib/docker' | awk 'NR == 2 { print int($4 / 1048576) }'; }
+
 # Hands blocks freed inside the VM back to macOS, where the VM's disk file
 # can shrink. The slot's engine is privileged, so it can trim the VM
 # filesystem under its volume. Best effort: logged, never fatal.
@@ -109,20 +117,36 @@ trim_slot() {
     in_dind 'fstrim -v /var/lib/docker' 2>&1 | sed "s/^/slot ${slot}: /" || log "slot ${slot}: fstrim failed"
 }
 
-# Empties the slot's image and build cache when it is over its cap or the
-# Mac is short of space. Returns non-zero while the Mac is still short.
+# After a job: drops the build cache and dangling images the job left, and
+# trims. Pulled images stay, as cache. Best effort: logged, never fatal.
+prune_after_job() {
+    in_dind 'docker builder prune -af >/dev/null; docker image prune -f >/dev/null' ||
+        log "slot ${slot}: prune after the job failed"
+    trim_slot
+}
+
+# Empties the slot's image and build cache when it is over its cap, or the
+# Mac or the VM is short of space. Returns non-zero while either is still
+# short.
 check_disk() {
-    local used free
+    local used free vm_free
     used="$(slot_used_gb)"
     free="$(host_free_gb)"
-    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
-        log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}); emptying the cache"
+    vm_free="$(vm_free_gb)"
+    if [ "${used}" -gt "${SLOT_CACHE_MAX_GB}" ] || [ "${free}" -lt "${HOST_MIN_FREE_GB}" ] ||
+        [ "${vm_free}" -lt "${VM_MIN_FREE_GB}" ]; then
+        log "slot ${slot}: cache ${used} GB (cap ${SLOT_CACHE_MAX_GB}), Mac ${free} GB free (minimum ${HOST_MIN_FREE_GB}), VM ${vm_free} GB free (minimum ${VM_MIN_FREE_GB}); emptying the cache"
         in_dind 'docker image prune -af >/dev/null; docker builder prune -af >/dev/null' || true
         trim_slot
         free="$(host_free_gb)"
+        vm_free="$(vm_free_gb)"
     fi
     if [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
         log "slot ${slot}: Mac has ${free} GB free (minimum ${HOST_MIN_FREE_GB}); taking no jobs"
+        return 1
+    fi
+    if [ "${vm_free}" -lt "${VM_MIN_FREE_GB}" ]; then
+        log "slot ${slot}: VM has ${vm_free} GB free (minimum ${VM_MIN_FREE_GB}); taking no jobs"
         return 1
     fi
 }
@@ -198,6 +222,8 @@ while true; do
             "${RUNNER_IMAGE}" &
     # Waiting in the background lets the TERM trap run immediately.
     wait $! || log "slot ${slot}: runner ${runner_id} exited with $?"
+
+    prune_after_job
 
     # A single-use runner removes itself after its job; this catches one
     # that stopped before taking a job.

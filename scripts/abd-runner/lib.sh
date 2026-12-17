@@ -11,7 +11,7 @@ ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-${HOME}/etc/abd-runner.env}"
 : "${CONTAINER_NAME:=abd-runner}" "${CACHE_VOLUME:=abd-runner-cache}"
 : "${DIND_IMAGE:=docker:29.9.2-dind}" "${DIND_MEMORY:=2g}" "${DIND_CPUS:=2}"
 : "${RUNNER_MEMORY:=1536m}" "${RUNNER_CPUS:=2}"
-: "${SLOT_CACHE_MAX_GB:=12}" "${HOST_MIN_FREE_GB:=25}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
+: "${SLOT_CACHE_MAX_GB:=12}" "${HOST_MIN_FREE_GB:=25}" "${VM_MIN_FREE_GB:=15}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
 export DOCKER_HOST
 
 GH_API=https://api.github.com
