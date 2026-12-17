@@ -19,6 +19,10 @@ module "cloudtrail-s3" {
   lifecycle_rule    = var.s3_lifecycle_rule
   enable_mfa_delete = "false"
   s3_tags           = var.s3_tags
+
+  # Bucket default only. The trail encrypts every log file with its own key (kms_key_id),
+  # so AES256 here leaves the logs on that key and just drops the bucket's unused one.
+  sse_algorithm = var.s3_sse_algorithm
 }
 
 # TODO - Need to enable MFA delete on this bucket.
