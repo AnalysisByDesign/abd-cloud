@@ -89,20 +89,73 @@ resource "aws_cloudtrail" "this" {
   enable_log_file_validation    = true
   kms_key_id                    = var.cloudtrail_hub ? aws_kms_key.cloudtrail[0].arn : (var.cloudtrail_kms_key_arn != "" ? var.cloudtrail_kms_key_arn : null)
 
-  event_selector {
-    read_write_type           = "All"
-    include_management_events = true
+  # Basic selector: management events, plus data events for every S3 object and Lambda
+  # function. Used while s3_data_events_exclude_buckets is empty.
+  dynamic "event_selector" {
+    for_each = length(var.s3_data_events_exclude_buckets) == 0 ? [1] : []
+    content {
+      read_write_type           = "All"
+      include_management_events = true
 
-    data_resource {
-      type   = "AWS::Lambda::Function"
-      values = ["arn:aws:lambda"]
-    }
+      data_resource {
+        type   = "AWS::Lambda::Function"
+        values = ["arn:aws:lambda"]
+      }
 
-    data_resource {
-      type   = "AWS::S3::Object"
-      values = ["arn:aws:s3:::"]
+      data_resource {
+        type   = "AWS::S3::Object"
+        values = ["arn:aws:s3:::"]
+      }
     }
   }
+
+  # Advanced selectors: the same events, minus S3 object events in the excluded buckets.
+  # A trail takes one kind of selector or the other, never both.
+  dynamic "advanced_event_selector" {
+    for_each = length(var.s3_data_events_exclude_buckets) > 0 ? [1] : []
+    content {
+      name = "Management events"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Management"]
+      }
+    }
+  }
+
+  dynamic "advanced_event_selector" {
+    for_each = length(var.s3_data_events_exclude_buckets) > 0 ? [1] : []
+    content {
+      name = "Lambda data events"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::Lambda::Function"]
+      }
+    }
+  }
+
+  dynamic "advanced_event_selector" {
+    for_each = length(var.s3_data_events_exclude_buckets) > 0 ? [1] : []
+    content {
+      name = "S3 data events, excluding some buckets"
+      field_selector {
+        field  = "eventCategory"
+        equals = ["Data"]
+      }
+      field_selector {
+        field  = "resources.type"
+        equals = ["AWS::S3::Object"]
+      }
+      field_selector {
+        field           = "resources.ARN"
+        not_starts_with = [for b in var.s3_data_events_exclude_buckets : "arn:aws:s3:::${b}/"]
+      }
+    }
+  }
+
   tags       = merge(local.common_tags, tomap({ "Name" = format("%s", var.cloudtrail_name) }))
   depends_on = [module.cloudtrail-s3]
 }

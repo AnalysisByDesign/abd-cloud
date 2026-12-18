@@ -21,6 +21,12 @@ variable "cloudtrail_hub" {
   default     = false
 }
 
+variable "s3_data_events_exclude_buckets" {
+  description = "Bucket names whose object-level (data) events the trail leaves out. Empty (the default) keeps the basic selector: management events plus data events for every S3 object and Lambda function. Non-empty switches to advanced selectors that record the same, minus these buckets"
+  type        = list(string)
+  default     = []
+}
+
 # ============================================================================================
 #                                      S3 Bucket
 # ============================================================================================
