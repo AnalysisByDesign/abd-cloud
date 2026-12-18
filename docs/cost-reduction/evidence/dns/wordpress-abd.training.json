@@ -1,0 +1,115 @@
+{
+    "ResourceRecordSets": [
+        {
+            "Name": "abd.training.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "abd.training.",
+            "Type": "MX",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "20 mx01.1and1.co.uk"
+                },
+                {
+                    "Value": "10 mx00.1and1.co.uk"
+                }
+            ]
+        },
+        {
+            "Name": "abd.training.",
+            "Type": "NS",
+            "TTL": 172800,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-90.awsdns-11.com."
+                },
+                {
+                    "Value": "ns-1768.awsdns-29.co.uk."
+                },
+                {
+                    "Value": "ns-1243.awsdns-27.org."
+                },
+                {
+                    "Value": "ns-990.awsdns-59.net."
+                }
+            ]
+        },
+        {
+            "Name": "abd.training.",
+            "Type": "SOA",
+            "TTL": 900,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-90.awsdns-11.com. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"
+                }
+            ]
+        },
+        {
+            "Name": "abd.training.",
+            "Type": "TXT",
+            "TTL": 86400,
+            "ResourceRecords": [
+                {
+                    "Value": "\"google-site-verification=123456\""
+                }
+            ]
+        },
+        {
+            "Name": "123456.abd.training.",
+            "Type": "CNAME",
+            "TTL": 86400,
+            "ResourceRecords": [
+                {
+                    "Value": "verify.bing.com"
+                }
+            ]
+        },
+        {
+            "Name": "_a5c0994ea24551f5484a62bb04dfe7cc.abd.training.",
+            "Type": "CNAME",
+            "TTL": 60,
+            "ResourceRecords": [
+                {
+                    "Value": "_cefa2d684ce10584a614a911d2c9e4d8.mzlfeqexyx.acm-validations.aws."
+                }
+            ]
+        },
+        {
+            "Name": "_gh-analysisbydesign-o.abd.training.",
+            "Type": "TXT",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "\"d7ff9e9140\""
+                }
+            ]
+        },
+        {
+            "Name": "www.abd.training.",
+            "Type": "CNAME",
+            "TTL": 60,
+            "ResourceRecords": [
+                {
+                    "Value": "abd.training"
+                }
+            ]
+        },
+        {
+            "Name": "_a1989566b602af8d7d12ab354aaec6f3.www.abd.training.",
+            "Type": "CNAME",
+            "TTL": 60,
+            "ResourceRecords": [
+                {
+                    "Value": "_57e270bf612f93361d84b9f4f47fd3f2.mzlfeqexyx.acm-validations.aws."
+                }
+            ]
+        }
+    ]
+}

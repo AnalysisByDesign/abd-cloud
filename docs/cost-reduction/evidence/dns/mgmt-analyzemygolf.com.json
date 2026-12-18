@@ -1,0 +1,46 @@
+{
+    "ResourceRecordSets": [
+        {
+            "Name": "analyzemygolf.com.",
+            "Type": "MX",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "10 mx00.1and1.com"
+                },
+                {
+                    "Value": "20 mx01.1and1.com"
+                }
+            ]
+        },
+        {
+            "Name": "analyzemygolf.com.",
+            "Type": "NS",
+            "TTL": 172800,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-851.awsdns-42.net."
+                },
+                {
+                    "Value": "ns-1111.awsdns-10.org."
+                },
+                {
+                    "Value": "ns-1666.awsdns-16.co.uk."
+                },
+                {
+                    "Value": "ns-412.awsdns-51.com."
+                }
+            ]
+        },
+        {
+            "Name": "analyzemygolf.com.",
+            "Type": "SOA",
+            "TTL": 900,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-851.awsdns-42.net. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"
+                }
+            ]
+        }
+    ]
+}
