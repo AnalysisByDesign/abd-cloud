@@ -4,7 +4,7 @@ Provisions an AWS CloudTrail trail with a dedicated S3 bucket and bucket policy 
 
 ## Resources Provisioned
 
-- **CloudTrail trail** — Multi-region trail recording management and data events; configurable for hub (organisation-level) or spoke (single-account) mode
+- **CloudTrail trail** — Multi-region trail recording management and data events; configurable for hub (organisation-level) or spoke (single-account) mode. `s3_data_events_exclude_buckets` leaves chosen buckets out of the S3 data events (advanced selectors)
 - **S3 bucket** — Dedicated bucket for CloudTrail log delivery with configurable lifecycle rules for log retention and archival
 - **S3 bucket policy** — Allows CloudTrail to check bucket ACL and deliver logs; denies all non-HTTPS access
 
@@ -64,6 +64,7 @@ Provisions an AWS CloudTrail trail with a dedicated S3 bucket and bucket policy 
 | <a name="input_public_apex_domain"></a> [public\_apex\_domain](#input\_public\_apex\_domain) | The public search domain suffix to create a zone for | `string` | n/a | yes |
 | <a name="input_public_sub_domain"></a> [public\_sub\_domain](#input\_public\_sub\_domain) | The public search domain prefix to create a zone for | `string` | `""` | no |
 | <a name="input_public_sub_domains"></a> [public\_sub\_domains](#input\_public\_sub\_domains) | A list of public search domain prefix to create zones for | `list(string)` | `[]` | no |
+| <a name="input_s3_data_events_exclude_buckets"></a> [s3\_data\_events\_exclude\_buckets](#input\_s3\_data\_events\_exclude\_buckets) | Bucket names whose object-level (data) events the trail leaves out. Empty (the default) keeps the basic selector: management events plus data events for every S3 object and Lambda function. Non-empty switches to advanced selectors that record the same, minus these buckets | `list(string)` | `[]` | no |
 | <a name="input_s3_lifecycle_rule"></a> [s3\_lifecycle\_rule](#input\_s3\_lifecycle\_rule) | A list of lifecycle rule objects to apply to the bucket | `list(any)` | `[]` | no |
 | <a name="input_s3_name"></a> [s3\_name](#input\_s3\_name) | The name of the S3 bucket to hold the cloud-trail logs | `string` | n/a | yes |
 | <a name="input_s3_sse_algorithm"></a> [s3\_sse\_algorithm](#input\_s3\_sse\_algorithm) | Default encryption of the log bucket: aws:kms (its own key, the default) or AES256 (SSE-S3). Log files are encrypted with the trail's KMS key either way | `string` | `"aws:kms"` | no |
