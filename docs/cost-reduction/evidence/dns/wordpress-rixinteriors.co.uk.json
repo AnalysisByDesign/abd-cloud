@@ -1,0 +1,85 @@
+{
+    "ResourceRecordSets": [
+        {
+            "Name": "rixinteriors.co.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "rixinteriors.co.uk.",
+            "Type": "MX",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "10 mx00.ionos.co.uk"
+                },
+                {
+                    "Value": "20 mx01.ionos.co.uk"
+                }
+            ]
+        },
+        {
+            "Name": "rixinteriors.co.uk.",
+            "Type": "NS",
+            "TTL": 172800,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1122.awsdns-12.org."
+                },
+                {
+                    "Value": "ns-491.awsdns-61.com."
+                },
+                {
+                    "Value": "ns-1756.awsdns-27.co.uk."
+                },
+                {
+                    "Value": "ns-698.awsdns-23.net."
+                }
+            ]
+        },
+        {
+            "Name": "rixinteriors.co.uk.",
+            "Type": "SOA",
+            "TTL": 900,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1122.awsdns-12.org. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"
+                }
+            ]
+        },
+        {
+            "Name": "rixinteriors.co.uk.",
+            "Type": "TXT",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "\"v=spf1 include:_spf-eu.ionos.com include:_spf.google.com ~all\""
+                }
+            ]
+        },
+        {
+            "Name": "_dmarc.rixinteriors.co.uk.",
+            "Type": "TXT",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "\"v=DMARC1;p=none;pct=100;rua=mailto:bernie@rixinteriors.co.uk\""
+                }
+            ]
+        },
+        {
+            "Name": "www.rixinteriors.co.uk.",
+            "Type": "CNAME",
+            "TTL": 60,
+            "ResourceRecords": [
+                {
+                    "Value": "rixinteriors.co.uk"
+                }
+            ]
+        }
+    ]
+}

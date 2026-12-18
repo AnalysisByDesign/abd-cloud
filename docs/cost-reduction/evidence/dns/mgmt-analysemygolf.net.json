@@ -1,0 +1,46 @@
+{
+    "ResourceRecordSets": [
+        {
+            "Name": "analysemygolf.net.",
+            "Type": "MX",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "10 mx00.1and1.com"
+                },
+                {
+                    "Value": "20 mx01.1and1.com"
+                }
+            ]
+        },
+        {
+            "Name": "analysemygolf.net.",
+            "Type": "NS",
+            "TTL": 172800,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1247.awsdns-27.org."
+                },
+                {
+                    "Value": "ns-1572.awsdns-04.co.uk."
+                },
+                {
+                    "Value": "ns-448.awsdns-56.com."
+                },
+                {
+                    "Value": "ns-777.awsdns-33.net."
+                }
+            ]
+        },
+        {
+            "Name": "analysemygolf.net.",
+            "Type": "SOA",
+            "TTL": 900,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1247.awsdns-27.org. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"
+                }
+            ]
+        }
+    ]
+}

@@ -59,7 +59,6 @@ jobs:
           - abd-wordpress/wordpress-vpc/hosted-sites/daverix.ai
           - abd-wordpress/wordpress-vpc/hosted-sites/jade-ladle.co.uk
           - abd-wordpress/wordpress-vpc/hosted-sites/oranjj.uk
-          - abd-wordpress/wordpress-vpc/hosted-sites/rixinteriors.co.uk
           - abd-wordpress/wordpress-vpc/hosted-sites/tin-fryer.co.uk
           - abd-wordpress/wordpress-vpc/hosted-sites/abd.training
 

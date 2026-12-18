@@ -1,0 +1,237 @@
+{
+    "ResourceRecordSets": [
+        {
+            "Name": "abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "abd-wp.uk.",
+            "Type": "MX",
+            "TTL": 300,
+            "ResourceRecords": [
+                {
+                    "Value": "10 mx00.ionos.co.uk"
+                },
+                {
+                    "Value": "20 mx01.ionos.co.uk"
+                }
+            ]
+        },
+        {
+            "Name": "abd-wp.uk.",
+            "Type": "NS",
+            "TTL": 172800,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1963.awsdns-53.co.uk."
+                },
+                {
+                    "Value": "ns-884.awsdns-46.net."
+                },
+                {
+                    "Value": "ns-135.awsdns-16.com."
+                },
+                {
+                    "Value": "ns-1497.awsdns-59.org."
+                }
+            ]
+        },
+        {
+            "Name": "abd-wp.uk.",
+            "Type": "SOA",
+            "TTL": 900,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1963.awsdns-53.co.uk. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400"
+                }
+            ]
+        },
+        {
+            "Name": "_9b63c31e94dbdfb489bd3753e025dfac.abd-wp.uk.",
+            "Type": "CNAME",
+            "TTL": 60,
+            "ResourceRecords": [
+                {
+                    "Value": "_72d531e4ab40bc718164dc72fc1422cc.olprtlswtu.acm-validations.aws."
+                }
+            ]
+        },
+        {
+            "Name": "abdtraining.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "amyegillin-uk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "amyegillinuk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "analysisbydesign-co-uk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "analysisbydesigncouk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "baltihot-co-uk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "baltihotcouk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "blacklit-uk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "blacklituk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "daverix-ai.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "daverixai.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "daverixuk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "hello.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "oranjj-uk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "oranjjuk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "rixinteriorscouk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "tuloxcouk.abd-wp.uk.",
+            "Type": "A",
+            "AliasTarget": {
+                "HostedZoneId": "Z32O12XQLNTSW2",
+                "DNSName": "abd-wordpress-ec2-asg-484784207.eu-west-1.elb.amazonaws.com.",
+                "EvaluateTargetHealth": false
+            }
+        },
+        {
+            "Name": "wp.abd-wp.uk.",
+            "Type": "NS",
+            "TTL": 86400,
+            "ResourceRecords": [
+                {
+                    "Value": "ns-1489.awsdns-58.org"
+                },
+                {
+                    "Value": "ns-852.awsdns-42.net"
+                },
+                {
+                    "Value": "ns-1830.awsdns-36.co.uk"
+                },
+                {
+                    "Value": "ns-42.awsdns-05.com"
+                }
+            ]
+        }
+    ]
+}
