@@ -46,6 +46,17 @@ variable "s3_tags" {
   default     = {}
 }
 
+variable "s3_sse_algorithm" {
+  description = "Default encryption of the log bucket: aws:kms (its own key, the default) or AES256 (SSE-S3). Log files are encrypted with the trail's KMS key either way"
+  type        = string
+  default     = "aws:kms"
+
+  validation {
+    condition     = contains(["aws:kms", "AES256"], var.s3_sse_algorithm)
+    error_message = "s3_sse_algorithm must be aws:kms or AES256."
+  }
+}
+
 variable "cloudtrail_allowed_accounts" {
   description = "Additional AWS account IDs permitted to use the CloudTrail KMS key (for cross-account log writing)"
   type        = list(string)
