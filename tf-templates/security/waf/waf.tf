@@ -8,7 +8,7 @@
 #   3  allow-jetpack-xmlrpc    xmlrpc.php from Jetpack's ranges on Jetpack sites
 #   4  block-xmlrpc            any other xmlrpc.php (password spraying)
 #   5  rate-limit-logins       per-IP rate limit on the login paths
-#   10+ AWS managed rule groups (count or enforce, managed_rules_mode)
+#   10+ AWS managed rule groups (count or enforce: managed_rules_mode, or mode per group)
 
 locals {
   waf_tags = merge(local.common_tags, { Name = var.web_acl_name })
@@ -296,11 +296,11 @@ resource "aws_wafv2_web_acl" "this" {
 
       override_action {
         dynamic "count" {
-          for_each = var.managed_rules_mode == "count" ? [true] : []
+          for_each = coalesce(rule.value.mode, var.managed_rules_mode) == "count" ? [true] : []
           content {}
         }
         dynamic "none" {
-          for_each = var.managed_rules_mode == "enforce" ? [true] : []
+          for_each = coalesce(rule.value.mode, var.managed_rules_mode) == "enforce" ? [true] : []
           content {}
         }
       }

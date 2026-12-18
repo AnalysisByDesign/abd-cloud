@@ -38,13 +38,19 @@ variable "managed_rules_mode" {
 }
 
 variable "managed_rule_groups" {
-  description = "AWS managed rule groups, in evaluation order (priority). count_rules lists rules inside a group that only ever count, even in enforce mode (false positives)"
+  description = "AWS managed rule groups, in evaluation order (priority). mode overrides managed_rules_mode for one group (count or enforce), so groups can move to blocking one at a time. count_rules lists rules inside a group that only ever count, even in enforce mode (false positives)"
   type = list(object({
     name        = string
     priority    = number
+    mode        = optional(string)
     count_rules = optional(list(string), [])
   }))
   default = []
+
+  validation {
+    condition     = alltrue([for g in var.managed_rule_groups : g.mode == null || contains(["count", "enforce"], coalesce(g.mode, "count"))])
+    error_message = "managed_rule_groups[*].mode must be count or enforce, or left unset to use managed_rules_mode."
+  }
 }
 
 # Your own lists -----------------------------------------------------------------------------
