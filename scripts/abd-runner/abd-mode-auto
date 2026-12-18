@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Switches the mini between image generation and CI by itself (Dave,
+# 2026-12-18). Run every minute by launchd, as root, since abd-mode needs it.
+#
+#   Image generation is the default mode.
+#   Queued CI jobs > AUTO_CI_QUEUED (5): switch to ci. abd-mode lets the image
+#     in progress finish first.
+#   Queued < AUTO_IMAGEGEN_QUEUED (5) AND running <= IMAGEGEN_SLOTS (2), held
+#     for AUTO_IMAGEGEN_HOLD_MINUTES (5) consecutive minutes: back to imagegen.
+#     The running condition means no job is left waiting on a slot that is
+#     about to stop, and the hold stops it flapping during a busy pull request.
+#
+# "Queued" counts jobs waiting for a runner with our labels across the
+# repositories of our runner group; "running" counts our runners that are
+# busy. A job for hosted runners (CI_RUNNER set) is not counted.
+#
+# `sudo abd-mode auto off` stops it switching; it still records each reading.
+# Any failure to read GitHub changes nothing.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-/Users/svc-ghrunner/etc/abd-runner.env}"
+# shellcheck source=lib.sh
+. "${ABD_MODE_LIB:-${here}/lib.sh}"
+
+: "${AUTO_CI_QUEUED:=5}" "${AUTO_IMAGEGEN_QUEUED:=5}" "${AUTO_IMAGEGEN_HOLD_MINUTES:=5}" "${IMAGEGEN_SLOTS:=2}"
+: "${RUNNER_GROUP_ID:?}"
+
+# The two directories and abd-mode itself are overridable for testing only.
+db="${ABD_MODE_DB:-/var/db}"
+STATE_FILE="${db}/abd-mode"
+AUTO_OFF_FILE="${db}/abd-mode-auto.off"
+AUTO_LAST_FILE="${db}/abd-mode-auto.last"
+HOLD_FILE="${db}/abd-mode-auto.hold"
+LOCK_DIR="${ABD_MODE_RUN:-/var/run}/abd-mode.lock"
+
+# A switch by hand (or a slow one of ours) is in progress: leave it alone.
+[ -d "${LOCK_DIR}" ] && exit 0
+
+token="$(gh_token)" || { log "no GitHub token; nothing changed"; exit 0; }
+api() { gh_api "${token}" GET "$1"; }
+
+labels_json="$(jq -nc --arg l "${RUNNER_LABELS}" '$l | split(",") | map(ascii_downcase)')"
+
+# Busy runners carrying all our labels.
+running="$(api "${GH_SCOPE}/actions/runners?per_page=100" | jq --argjson want "${labels_json}" '
+    [.runners[]
+     | select(.status == "online" and .busy)
+     | select([.labels[].name | ascii_downcase] as $have | all($want[]; . as $l | $have | index($l)))]
+    | length')" || { log "could not read the runners; nothing changed"; exit 0; }
+
+# Jobs waiting for a runner: in queued and in-progress runs, since a run is
+# in progress as soon as its first job starts. A job counts when every label
+# it asks for is one of ours.
+queued=0
+repos="$(api "${GH_SCOPE}/actions/runner-groups/${RUNNER_GROUP_ID}/repositories?per_page=100" \
+    | jq -r '.repositories[].full_name')" || { log "could not list the runner group's repositories; nothing changed"; exit 0; }
+for repo in ${repos}; do
+    for status in queued in_progress; do
+        runs="$(api "repos/${repo}/actions/runs?status=${status}&per_page=100" | jq -r '.workflow_runs[].id')" \
+            || { log "could not read ${repo}'s runs (does the App have Actions: read?); nothing changed"; exit 0; }
+        for run in ${runs}; do
+            n="$(api "repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100" | jq --argjson ours "${labels_json}" '
+                [.jobs[]
+                 | select(.status == "queued")
+                 | select(.labels | length > 0)
+                 | select(all(.labels[] | ascii_downcase; . as $l | $ours | index($l)))]
+                | length')" || n=0
+            queued=$((queued + n))
+        done
+    done
+done
+
+mode="$(cat "${STATE_FILE}" 2>/dev/null || echo unknown)"
+now="$(date +%s)"
+reading="$(date -u +%H:%MZ) ${mode}, ${queued} queued, ${running} running"
+
+decide() {
+    if [ "${mode}" = imagegen ]; then
+        rm -f "${HOLD_FILE}"
+        if [ "${queued}" -gt "${AUTO_CI_QUEUED}" ]; then
+            echo ci
+        fi
+        return
+    fi
+    # ci, or never switched: image generation is the default.
+    if [ "${queued}" -lt "${AUTO_IMAGEGEN_QUEUED}" ] && [ "${running}" -le "${IMAGEGEN_SLOTS}" ]; then
+        if [ "${mode}" != ci ]; then
+            echo imagegen
+        elif [ ! -s "${HOLD_FILE}" ]; then
+            echo "${now}" >"${HOLD_FILE}"
+        elif [ $((now - $(cat "${HOLD_FILE}"))) -ge $((AUTO_IMAGEGEN_HOLD_MINUTES * 60)) ]; then
+            echo imagegen
+        fi
+    else
+        rm -f "${HOLD_FILE}"
+    fi
+}
+
+target="$(decide)"
+echo "${reading}${target:+, switching to ${target}}" >"${AUTO_LAST_FILE}"
+
+[ -n "${target}" ] || exit 0
+if [ -e "${AUTO_OFF_FILE}" ]; then
+    echo "${reading}, would switch to ${target} (automatic switching off)" >"${AUTO_LAST_FILE}"
+    exit 0
+fi
+
+rm -f "${HOLD_FILE}"
+log "${reading}: switching to ${target}"
+"${ABD_MODE_BIN:-${here}/abd-mode}" "${target}"
