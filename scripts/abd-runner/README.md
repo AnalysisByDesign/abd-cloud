@@ -23,6 +23,7 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 |---|---|---|---|
 | `com.abd.github-runner.supervise-<n>` | `abd-runner-supervise <n>` | KeepAlive, one per slot | Starts the slot's engine if needed, resets the slot, checks disk (Sizing, Disk), mints a just-in-time config through the GitHub App, runs one runner for one job, repeats |
 | `com.abd.github-runner.heartbeat` | `abd-runner-heartbeat` | every 5 min | If a runner with our labels is online, the shared engine answers and the Mac has `HOST_MIN_FREE_GB` free, writes the Unix time to `RUNNER_HEARTBEAT` |
+| `com.abd.github-runner.automode` | `abd-mode-auto` | every minute, as root | Counts CI jobs queued for our runners across the runner group's repositories, and our busy runners. Image generation mode is the default: more than `AUTO_CI_QUEUED` (5) queued switches to `ci`, after the image in progress; fewer than `AUTO_IMAGEGEN_QUEUED` (5) queued with no more running than `IMAGEGEN_SLOTS`, for `AUTO_IMAGEGEN_HOLD_MINUTES` (5) minutes, switches back. `abd-mode auto off` stops it switching |
 | `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside each slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
 
 `lib.sh` holds settings, the App JWT and the API helper. `install.sh` installs and removes the daemons.
@@ -80,8 +81,8 @@ sudo -u svc-ghrunner -H bash -lc 'export PATH=/opt/homebrew/bin:$PATH; mkdir -p 
 ### 3. GitHub App (organisation settings, Developer settings, GitHub Apps, New)
 
 - Webhook off. Only on this account.
-- Organisation permissions: **Self-hosted runners: read and write**, **Variables: read and write**. No repository permissions.
-- Install it on the organisation (the repository selection does not matter; it has no repository permissions). Note the App ID and the installation ID (the number at the end of the installation's settings URL).
+- Organisation permissions: **Self-hosted runners: read and write**, **Variables: read and write**. Repository permissions: **Actions: read**, so `abd-mode-auto` can count queued jobs (added 2026-12-18; accept the new permission on the installation after adding it).
+- Install it on the organisation, with access to at least the repositories in the runner group, since those are the ones `abd-mode-auto` reads. Note the App ID and the installation ID (the number at the end of the installation's settings URL).
 - Generate a private key and download it to the laptop.
 
 ### 4. Runner group (organisation settings, Actions, Runner groups, New)
@@ -220,6 +221,14 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   ```bash
   sudo ./abd-mode status
   sudo ./abd-mode ci          # or imagegen; add --now to skip waiting for running jobs
+  ```
+
+- **Automatic switching** (2026-12-18): image generation is the default mode, and the `automode` daemon switches to `ci` when CI jobs queue and back when they clear (What runs). Going to `ci`, `abd-mode` writes the pause file `/Users/Shared/abd-mode/imagegen.paused`, which stops the image workers claiming, and waits up to `DRAIN_SECONDS` (900) for the image in progress: until no running worker holds its busy file (`/Users/Shared/abd-mode/busy-<label after its last dot>`, so `busy-mflux-worker-dev` for `com.tuloxmedia.mflux-worker-dev`) and the server's `/health` is not busy. Each worker's plist needs `TULOX_PAUSE_FILE` and `TULOX_BUSY_FILE` for this (Tulox `tools/image-worker/worker.py`); without them the worker is stopped as before, which can cut an image off. Going to `imagegen` removes the pause file. One switch runs at a time (`/var/run/abd-mode.lock`; remove it by hand only if a switch was killed).
+
+  ```bash
+  sudo ./abd-mode auto off    # keep the mode you set by hand; `auto on` hands it back
+  cat /var/db/abd-mode-auto.last        # the last reading and decision; also in `abd-mode status`
+  tail /Users/svc-ghrunner/Library/Logs/abd-runner/automode.log   # switches only
   ```
 
 - **Fall back to hosted runners**: stop the daemons, or delete `RUNNER_HEARTBEAT`. Workflows switch once the heartbeat is 15 minutes old.

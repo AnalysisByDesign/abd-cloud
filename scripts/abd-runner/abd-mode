@@ -4,6 +4,7 @@
 #   sudo abd-mode status
 #   sudo abd-mode ci        [--now]   mflux stopped, CI_SLOTS runner slots
 #   sudo abd-mode imagegen  [--now]   IMAGEGEN_SLOTS runner slots, mflux started
+#   sudo abd-mode auto      on|off    abd-mode-auto may (on) or may not switch
 #
 # mflux here means the server, its watchdog and the image workers that feed
 # it (MFLUX_WORKERS). The workers stop with the server so none of them claims
@@ -19,6 +20,18 @@
 # once its runner has no job (no Runner.Worker process). A job assigned in
 # the few seconds between that check and the stop fails and needs a re-run.
 # --now stops slots at once; their jobs fail and need a re-run.
+#
+# Going to ci, the image in progress finishes first (tulox, Dave 2026-12-18):
+# the pause file stops the workers claiming (TULOX_PAUSE_FILE), and the switch
+# waits until no worker holds a busy file (TULOX_BUSY_FILE) and the server's
+# /health is not busy, up to DRAIN_SECONDS. A worker's busy file is
+# ${SHARED_DIR}/busy-<the part of its label after the last dot>, so one left
+# by a worker that is not running is ignored. --now skips the wait.
+#
+# Image generation is the default mode since 2026-12-18. abd-mode-auto, run
+# every minute by launchd, switches to ci when CI jobs queue and back when
+# they clear; `abd-mode auto off` stops it switching, so a mode chosen by
+# hand stays.
 #
 # The choice survives a reboot: stopped LaunchDaemons are disabled as well as
 # booted out, so launchd does not start them again at boot.
@@ -42,14 +55,33 @@ MFLUX_WATCHDOG=com.tuloxmedia.mflux-watchdog
 # the AWS Batch fleet). A worker whose plist is absent is skipped.
 MFLUX_WORKERS="${MFLUX_WORKERS:-com.tuloxmedia.mflux-worker-dev com.tuloxmedia.mflux-worker-dr}"
 STATE_FILE=/var/db/abd-mode
+AUTO_OFF_FILE=/var/db/abd-mode-auto.off
+AUTO_LAST_FILE=/var/db/abd-mode-auto.last
+LOCK_DIR=/var/run/abd-mode.lock
 POLL_SECONDS=15
+# Shared with the image workers: the pause file they read and the busy files
+# they write. World-writable with the sticky bit, like /tmp, since the
+# workers run as their own accounts.
+SHARED_DIR="${SHARED_DIR:-/Users/Shared/abd-mode}"
+PAUSE_FILE="${SHARED_DIR}/imagegen.paused"
+MFLUX_URL="${MFLUX_URL:-http://127.0.0.1:8188}"
+# The platform's claim timeout is 15 minutes; no image legitimately takes longer.
+DRAIN_SECONDS="${DRAIN_SECONDS:-900}"
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'abd-mode: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '4,7p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,8p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
+}
+
+# One switch at a time: abd-mode-auto and a switch by hand must not overlap.
+take_lock() {
+    if ! mkdir "${LOCK_DIR}" 2>/dev/null; then
+        die "another switch is running (${LOCK_DIR}); try again when it ends"
+    fi
+    trap 'rmdir "${LOCK_DIR}" 2>/dev/null || true' EXIT
 }
 
 # ---- launchd ---------------------------------------------------------------
@@ -101,6 +133,53 @@ workers_state() {
         out="${out:+${out}, }${label##*.}: $(loaded "${label}" && echo running || echo stopped)"
     done
     echo "${out:-none installed}"
+}
+
+# ---- the image in progress -------------------------------------------------
+
+# Labels of the workers that are running, by the suffix their busy file uses.
+running_worker_suffixes() {
+    local label
+    for label in ${MFLUX_WORKERS}; do
+        loaded "${label}" && echo "${label##*.}"
+    done
+}
+
+# Prints what is still generating, nothing when idle.
+images_in_progress() {
+    local suffix out=""
+    for suffix in $(running_worker_suffixes); do
+        [ -e "${SHARED_DIR}/busy-${suffix}" ] && out="${out:+${out}, }worker ${suffix}"
+    done
+    if loaded "${MFLUX_SERVER}" \
+        && curl -fsS -m 5 "${MFLUX_URL}/health" 2>/dev/null | grep -q '"busy": *true'; then
+        out="${out:+${out}, }the server"
+    fi
+    echo "${out}"
+}
+
+pause_workers() {
+    install -d -m 1777 "${SHARED_DIR}"
+    touch "${PAUSE_FILE}"
+    chmod 644 "${PAUSE_FILE}"
+}
+
+unpause_workers() { rm -f "${PAUSE_FILE}"; }
+
+# Pauses the workers and waits for the image in progress to finish.
+drain_images() {
+    local now="$1" waited=0 busy
+    pause_workers
+    [ "${now}" = yes ] && return 0
+    while busy="$(images_in_progress)" && [ -n "${busy}" ]; do
+        if [ "${waited}" -ge "${DRAIN_SECONDS}" ]; then
+            log "still generating after ${DRAIN_SECONDS}s (${busy}); stopping anyway"
+            return 0
+        fi
+        log "waiting for the image in progress (${busy})"
+        sleep "${POLL_SECONDS}"
+        waited=$((waited + POLL_SECONDS))
+    done
 }
 
 # ---- runner slots ------------------------------------------------------------
@@ -186,8 +265,10 @@ set_slots() {
 # ---- modes ---------------------------------------------------------------
 
 mode_ci() {
-    # Workers first, so none claims a job the server is about to drop;
-    # then the watchdog, or it starts the server again.
+    # Workers first, once the image in progress is done, so none claims a
+    # job the server is about to drop; then the watchdog, or it starts the
+    # server again.
+    drain_images "$1"
     stop_workers
     stop_daemon "${MFLUX_WATCHDOG}"
     stop_daemon "${MFLUX_SERVER}"
@@ -201,6 +282,7 @@ mode_imagegen() {
     set_slots "${IMAGEGEN_SLOTS}" "$1"
     start_daemon "${MFLUX_SERVER}"
     start_daemon "${MFLUX_WATCHDOG}"
+    unpause_workers
     start_workers
     echo imagegen >"${STATE_FILE}"
     log "mode imagegen: ${IMAGEGEN_SLOTS} runner slots, mflux started (the model loads on first use)"
@@ -217,7 +299,9 @@ status() {
     printf 'mflux       server %s, watchdog %s\n' \
         "$(loaded "${MFLUX_SERVER}" && echo running || echo stopped)" \
         "$(loaded "${MFLUX_WATCHDOG}" && echo running || echo stopped)"
-    printf 'Workers     %s\n' "$(workers_state)"
+    printf 'Workers     %s%s\n' "$(workers_state)" "$([ -e "${PAUSE_FILE}" ] && echo ', paused')"
+    printf 'Automatic   %s%s\n' "$([ -e "${AUTO_OFF_FILE}" ] && echo off || echo on)" \
+        "$([ -s "${AUTO_LAST_FILE}" ] && echo "; last: $(cat "${AUTO_LAST_FILE}")")"
     printf 'Memory      %s\n' "$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ { print $2 " free" }')"
     printf 'Swap        %s\n' "$(sysctl -n vm.swapusage | awk '{ print $6 " of " $3 " used" }')"
 }
@@ -228,10 +312,12 @@ status() {
 cmd="$1"
 shift
 now=no
+auto_arg=
 for arg in "$@"; do
     case "${arg}" in
         --now) now=yes ;;
         --wait) now=no ;;
+        on | off) [ "${cmd}" = auto ] || usage; auto_arg="${arg}" ;;
         *) usage ;;
     esac
 done
@@ -240,8 +326,17 @@ case "${cmd}" in
     status) status ;;
     ci | imagegen)
         [ "$(id -u)" -eq 0 ] || die "run with sudo"
+        take_lock
         "mode_${cmd}" "${now}"
         status
+        ;;
+    auto)
+        [ "$(id -u)" -eq 0 ] || die "run with sudo"
+        case "${auto_arg:-}" in
+            on) rm -f "${AUTO_OFF_FILE}"; log "automatic switching on" ;;
+            off) touch "${AUTO_OFF_FILE}"; log "automatic switching off: the mode stays as it is" ;;
+            *) usage ;;
+        esac
         ;;
     *) usage ;;
 esac
