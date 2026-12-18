@@ -67,7 +67,7 @@
             "TTL": 300,
             "ResourceRecords": [
                 {
-                    "Value": "\"v=DMARC1;p=none;pct=100;rua=mailto:bernie@rixinteriors.co.uk\""
+                    "Value": "\"v=DMARC1;p=none;pct=100;rua=mailto:[redacted]@rixinteriors.co.uk\""
                 }
             ]
         },
