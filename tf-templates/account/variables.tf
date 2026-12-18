@@ -264,6 +264,29 @@ variable "budget_ec2_daily_alert_amounts" {
 }
 
 # ============================================================================================
+#                                      Recycle Bin
+# ============================================================================================
+
+# Optional -----------------------------------------------------------------------------------
+
+variable "enable_recycle_bin" {
+  description = "Create Recycle Bin rules that keep deleted EBS snapshots and AMIs in this region for recycle_bin_retention_days"
+  type        = bool
+  default     = false
+}
+
+variable "recycle_bin_retention_days" {
+  description = "Days a deleted EBS snapshot or AMI stays in the Recycle Bin before it is gone for good"
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.recycle_bin_retention_days >= 1 && var.recycle_bin_retention_days <= 365
+    error_message = "recycle_bin_retention_days must be between 1 and 365 (the Recycle Bin limit)."
+  }
+}
+
+# ============================================================================================
 #                                      End of Variable Declarations
 # ============================================================================================
 
