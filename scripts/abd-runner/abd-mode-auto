@@ -3,12 +3,13 @@
 # 2026-12-18). Run every minute by launchd, as root, since abd-mode needs it.
 #
 #   Image generation is the default mode.
-#   Queued CI jobs > AUTO_CI_QUEUED (5): switch to ci. abd-mode lets the image
-#     in progress finish first.
-#   Queued < AUTO_IMAGEGEN_QUEUED (5) AND running <= IMAGEGEN_SLOTS (2), held
-#     for AUTO_IMAGEGEN_HOLD_MINUTES (5) consecutive minutes: back to imagegen.
-#     The running condition means no job is left waiting on a slot that is
-#     about to stop, and the hold stops it flapping during a busy pull request.
+#   Queued CI jobs >= AUTO_CI_MIN_QUEUED (1): switch to ci. abd-mode lets the
+#     image in progress finish first.
+#   Nothing queued AND nothing running on any slot, held for
+#     AUTO_IMAGEGEN_HOLD_MINUTES (15) consecutive minutes: back to imagegen.
+#     A Tulox pull request runs in stages (plan, then checks and assets, then
+#     shards) with gaps between them, so a shorter hold flaps the mode
+#     mid-run (5 minutes until 2026-12-22).
 #
 # "Queued" counts jobs waiting for a runner with our labels across the
 # repositories of our runner group; "running" counts our runners that are
@@ -23,7 +24,7 @@ ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-/Users/svc-ghrunner/etc/abd-runner.env}"
 # shellcheck source=lib.sh
 . "${ABD_MODE_LIB:-${here}/lib.sh}"
 
-: "${AUTO_CI_QUEUED:=5}" "${AUTO_IMAGEGEN_QUEUED:=5}" "${AUTO_IMAGEGEN_HOLD_MINUTES:=5}" "${IMAGEGEN_SLOTS:=2}"
+: "${AUTO_CI_MIN_QUEUED:=1}" "${AUTO_IMAGEGEN_HOLD_MINUTES:=15}"
 : "${RUNNER_GROUP_ID:?}"
 
 # The two directories and abd-mode itself are overridable for testing only.
@@ -78,13 +79,13 @@ reading="$(date -u +%H:%MZ) ${mode}, ${queued} queued, ${running} running"
 decide() {
     if [ "${mode}" = imagegen ]; then
         rm -f "${HOLD_FILE}"
-        if [ "${queued}" -gt "${AUTO_CI_QUEUED}" ]; then
+        if [ "${queued}" -ge "${AUTO_CI_MIN_QUEUED}" ]; then
             echo ci
         fi
         return
     fi
     # ci, or never switched: image generation is the default.
-    if [ "${queued}" -lt "${AUTO_IMAGEGEN_QUEUED}" ] && [ "${running}" -le "${IMAGEGEN_SLOTS}" ]; then
+    if [ "${queued}" -eq 0 ] && [ "${running}" -eq 0 ]; then
         if [ "${mode}" != ci ]; then
             echo imagegen
         elif [ ! -s "${HOLD_FILE}" ]; then
