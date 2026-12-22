@@ -215,13 +215,17 @@ The rule: in `ci` mode, every slot at its peak at once must fit in the VM, becau
 
 `imagegen` runs `IMAGEGEN_SLOTS` (2), so it stays well inside the VM.
 
-| Per slot | Cap | Measured peak (2026-12-22) | Holds |
+| Per slot | Cap | Peak seen (2026-12-22, small run) | Holds |
 |---|---|---|---|
-| `DIND_MEMORY`, `DIND_CPUS` | 1075 MiB, 2 | 1025 MiB | Everything the job starts in its engine: MySQL and other `services:`, image builds |
-| `RUNNER_MEMORY`, `RUNNER_CPUS` | 1536 MiB, 2 | 1460 MiB | The job's own steps: PHP and Pest, Node |
-| Slot | 2611 MiB (2.55 GiB) | 2042 MiB | A covered Pest shard, peaking at the pcov coverage write |
+| `DIND_MEMORY`, `DIND_CPUS` | 1280 MiB, 2 | 1025 MiB | Everything the job starts in its engine: MySQL and other `services:`, image builds |
+| `RUNNER_MEMORY`, `RUNNER_CPUS` | 2560 MiB, 2 | 1460 MiB | The job's own steps: PHP and Pest, Node |
+| Slot | 3840 MiB (3.75 GiB) | 2042 MiB | A covered Pest shard, peaking at the pcov coverage write |
 
-Measured with `abd-runner-memstats` over a Tulox run with two covered Pest shards (run 51014909201, six slots busy at times). The all-slot peak was 5.7 GiB, and the VM's `MemAvailable` never fell below 5.3 GiB. The runner peak was on a slot not running a Pest shard (probably the other run's `checks` job), and the engine peak was a Pest shard's MySQL. The margins are about 5%: measure again after a big change to the suite, after a raise in Tulox's `max-parallel`, or when a job dies with 137 inside its slot. The `pest` job that merges the shards' coverage was not sampled at full size (its run failed first).
+**The caps do not fit the budget yet.** Four slots at 3.75 GiB is 15 GiB against the 10.2 GiB above. The caps stay as they are until a full covered run is measured. They were raised from 1536m and 2g on 2026-11-29, because covered shards were being killed inside their slot. Cutting them from one small run would trade VM-wide kills for in-slot kills, and the job dies with 137 either way. Until then, Tulox's `max-parallel: 3` for covered jobs, the larger VM and the swap protect against a coincident peak.
+
+The run seen so far was small: run 51014909201, two covered shards of about 5,900 tests. The release and epic runs that were killed are about four times that size. Since 2026-12-22 Tulox runs each covered job as two processes, and the pcov peak grows with the tests in a process, so a full run's per-process peak may sit near the small run's. That is still to be measured. The 1460 MiB runner peak came from a slot not running a shard. The `pest` coverage-merge job was not sampled at full size.
+
+Next: run `abd-runner-memstats` over a full covered run (a release or epic PR, or a `suite=full` dispatch), and set the caps a margin above its peaks. If four slots then fit 10.2 GiB, keep four; if not, the choice is three slots or a smaller margin.
 
 Before and after (2026-12-22):
 
@@ -230,8 +234,8 @@ Before and after (2026-12-22):
 | Colima VM | 12 GiB (11.65 usable), 8 CPUs | 13 GiB, 8 CPUs |
 | Swap in the VM | none, swappiness 60 | 4 GiB, swappiness 10 |
 | `ci` slots | 6 | 4 |
-| Caps per slot (runner + engine) | 2.5 + 1.25 = 3.75 GiB | 1.5 + 1.05 = 2.55 GiB |
-| All `ci` caps together | 22.5 GiB | 10.2 GiB |
+| Caps per slot (runner + engine) | 2.5 + 1.25 = 3.75 GiB | unchanged, pending a full covered run |
+| All `ci` caps together | 22.5 GiB | 15 GiB |
 
 Set the two caps from measured peaks, never from guesses. A job that exceeds its own slot's cap is killed inside the slot (exit 137), so each cap must sit above that container's peak, and the pair must fit the per-slot line above. To measure, run `abd-runner-memstats` as the runner account during a Tulox run with covered Pest shards. It samples every slot's runner and engine and the VM's `MemAvailable`, and prints each slot's peak at the end:
 
