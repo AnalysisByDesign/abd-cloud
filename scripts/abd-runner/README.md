@@ -122,10 +122,27 @@ sudo -u svc-ghrunner -H bash -lc 'export PATH=/opt/homebrew/bin:$PATH;
   docker info --format "{{.ServerVersion}} {{.MemTotal}}"; docker buildx version'
 ```
 
-Both must answer. Then raise the shared VM's memory for the slots (Sizing): in `/Users/svc-colima/bin/colima-daemon.sh` change `--memory 6` to `--memory 9`, and restart the engine at a moment that suits the dev stack:
+Both must answer. Then size the shared VM for the slots (Sizing): `/Users/svc-colima/bin/colima-daemon.sh` starts Colima with `--cpu 8 --memory 13` (its source is Tulox's `dev-server-setup/colima/`), and those flags override `colima.yaml` on every start. Add the swap file through `colima.yaml`'s `provision:`, which Colima runs on every start, so it survives restarts. Replace `provision: null` in `/Users/svc-colima/.colima/default/colima.yaml` with:
+
+```yaml
+provision:
+  - mode: system
+    script: |
+      #!/bin/sh
+      # 4 GiB swap and low swappiness, so swap only absorbs peaks (abd-cloud scripts/abd-runner, Sizing).
+      set -e
+      if [ ! -f /swapfile ]; then
+        fallocate -l 4G /swapfile
+        chmod 600 /swapfile
+        mkswap /swapfile
+      fi
+      grep -q '^/swapfile ' /proc/swaps || swapon /swapfile
+      sysctl -w vm.swappiness=10
+```
+
+Restart the engine only when no CI job is running and at a moment that suits the dev stack, since it restarts with it:
 
 ```bash
-sudo sed -i '' 's/--memory 6 /--memory 9 /' /Users/svc-colima/bin/colima-daemon.sh
 sudo launchctl kickstart -k system/com.abd.colima
 # then, once docker info answers for 30 seconds:
 sudo launchctl kickstart -k system/com.tulox.dev-stack
@@ -183,14 +200,34 @@ Both slots online and dev.tulox.uk up confirms the engine, the slots and the key
 
 ## Sizing
 
-`abd-dev-001` has 16 GB: the shared Colima VM, mflux running natively, and macOS. The VM holds the dev stack and the slots, so it is raised from 6 GB to **9 GB** for two slots (step 7), against the 12 GB two VMs used.
+`abd-dev-001` has 16 GiB: the shared Colima VM, mflux running natively, and macOS. The VM holds the dev stack and the slots. It is **13 GiB with 8 CPUs** (leaving 3 GiB for macOS), with a **4 GiB swap file** inside it at `vm.swappiness=10` (step 7).
 
-| Per slot | Cap | Holds |
-|---|---|---|
-| `DIND_MEMORY`, `DIND_CPUS` | 2 GB, 2 | MySQL and other `services:`, image builds |
-| `RUNNER_MEMORY`, `RUNNER_CPUS` | 1.5 GB, 2 | The job's own steps: PHP and Pest, Node |
+The rule: in `ci` mode, every slot at its peak at once must fit in the VM, because a VM that runs out kills a process anywhere in it (a global OOM, exit 137 in whichever job it picks), not only in the slot that grew. Until 2026-12-22 six slots had 22.5 GiB of caps in an 11.65 GiB VM with no swap, and Pest jobs died that way.
 
-The caps are ceilings, not reservations; a Pest shard typically uses well under them. Watch `memory_pressure` and swap (`sysctl vm.swapusage`) during a Tulox Pest run while mflux is generating. If the Mac mini swaps, lower `RUNNER_COUNT` to 1 (and the VM to 7.5 GB) rather than starving the dev stack. A job that exceeds its slot's cap is killed inside the slot (exit 137), never anything outside it.
+| Budget, `ci` mode | GiB |
+|---|---|
+| Colima VM | 13 |
+| VM system (kernel, dockerd, containerd) | 0.7 |
+| Tulox dev stack (MySQL 1.25, laravel 0.85) | 2.1 |
+| Left for the slots | 10.2 |
+| Per slot, at `CI_SLOTS` = 4: `RUNNER_MEMORY` + `DIND_MEMORY` at most | **2.55** |
+| Swap (absorbs peaks; not counted) | 4 |
+
+`imagegen` runs `IMAGEGEN_SLOTS` (2), so it stays well inside the VM.
+
+| Per slot | Holds |
+|---|---|
+| `DIND_MEMORY`, `DIND_CPUS` | Everything the job starts in its engine: MySQL and other `services:`, image builds |
+| `RUNNER_MEMORY`, `RUNNER_CPUS` | The job's own steps: PHP and Pest, Node |
+
+Set the two caps from measured peaks, never from guesses. A job that exceeds its own slot's cap is killed inside the slot (exit 137), so each cap must sit above that container's peak, and the pair must fit the per-slot line above. To measure, run `abd-runner-memstats` as the runner account during a Tulox run with covered Pest shards. It samples every slot's runner and engine and the VM's `MemAvailable`, and prints each slot's peak at the end:
+
+```bash
+sudo -u svc-ghrunner -H /Users/svc-ghrunner/abd-runner/abd-runner-memstats 45   # minutes
+docker run --rm --cap-add SYSLOG alpine dmesg | grep global_oom                 # VM-wide OOM kills since the log last wrapped
+```
+
+Slot containers get `--memory-swap` equal to `--memory`, so they never swap. The VM's swap lets the dev stack and the engines page out during a peak, which frees room for the slots. Watch `memory_pressure` and swap (`sysctl vm.swapusage`) on the Mac while mflux generates in `imagegen` mode.
 
 ### Disk
 
@@ -216,7 +253,7 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   docker volume rm abd-runner-docker-1 abd-runner-work-1 abd-runner-sock-1'
 ```
 
-- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 6); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
+- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 4, Sizing); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
 
   ```bash
   sudo ./abd-mode status

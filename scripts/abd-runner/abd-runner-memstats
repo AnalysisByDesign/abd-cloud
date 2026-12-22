@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Samples the memory of every runner slot (abd-runner-<n> plus
+# abd-runner-dind-<n>) and the shared VM, to size the slots from real peaks
+# rather than from their caps (README, Sizing). Run by hand during a CI run,
+# as the runner account:
+#
+#   sudo -u svc-ghrunner -H /Users/svc-ghrunner/abd-runner/abd-runner-memstats [minutes] [seconds-between]
+#
+# Defaults: 30 minutes, a sample every 5 seconds. Writes every sample to
+# ~/Library/Logs/abd-runner/memstats-<time>.tsv and prints the peaks at the
+# end (or on Ctrl-C). A slot's engine holds everything its job started
+# (MySQL and other services), so runner + dind is the slot's whole footprint.
+set -euo pipefail
+
+. "$(dirname "$0")/lib.sh"
+
+minutes="${1:-30}"
+every="${2:-5}"
+out="${HOME}/Library/Logs/abd-runner/memstats-$(date -u +%Y%m%dT%H%MZ).tsv"
+mkdir -p "$(dirname "${out}")"
+
+# docker stats prints sizes such as 1.234GiB, 512MiB, 900kB; in MiB.
+to_mib() {
+    awk '{
+        v = $1; u = $1; sub(/[A-Za-z]+$/, "", v); sub(/^[0-9.]+/, "", u)
+        f = (u == "GiB") ? 1024 : (u == "MiB") ? 1 : (u == "KiB") ? 1/1024 \
+          : (u == "GB") ? 953.674 : (u == "MB") ? 0.953674 : (u == "kB") ? 0.000953674 : 0
+        printf "%.0f\n", v * f
+    }'
+}
+
+# MemAvailable inside the VM, through a throwaway container.
+vm_available_mib() {
+    docker run --rm alpine awk '/MemAvailable/ { printf "%.0f\n", $2 / 1024 }' /proc/meminfo 2>/dev/null || echo ""
+}
+
+summary() {
+    echo
+    echo "Samples: ${out}"
+    awk -F'\t' '
+        NR == 1 { next }
+        $2 == "vm-available" { if (min == "" || $3 < min) min = $3; next }
+        $2 == "total" { if ($3 > tot) tot = $3; next }
+        { if ($3 > peak[$2]) peak[$2] = $3; if ($2 ~ /^slot-/ && $3 > slot) slot = $3 }
+        END {
+            for (c in peak) printf "  %-22s peak %6d MiB\n", c, peak[c] | "sort"
+            close("sort")
+            printf "  %-22s peak %6d MiB\n", "largest slot", slot
+            printf "  %-22s peak %6d MiB\n", "all slots together", tot
+            printf "  %-22s low  %6s MiB\n", "VM MemAvailable", min
+        }' "${out}"
+}
+trap 'summary; exit 0' INT TERM
+
+printf 'time\tname\tmib\n' >"${out}"
+end=$(($(date +%s) + minutes * 60))
+n=0
+while [ "$(date +%s)" -lt "${end}" ]; do
+    t="$(date -u +%H:%M:%S)"
+    # One row per container, then each slot's runner + engine, then the sum
+    # over every slot.
+    docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}' | while IFS=$'\t' read -r name usage; do
+        printf '%s\t%s\n' "${name}" "$(echo "${usage%% /*}" | to_mib)"
+    done | awk -F'\t' -v t="${t}" -v p="${CONTAINER_NAME}" '
+        { printf "%s\t%s\t%s\n", t, $1, $2 }
+        $1 ~ "^" p "-(dind-)?[0-9]+$" { s = $1; sub(/.*-/, "", s); slot[s] += $2; total += $2 }
+        END { for (s in slot) printf "%s\tslot-%s\t%d\n", t, s, slot[s]; printf "%s\ttotal\t%d\n", t, total }
+    ' >>"${out}"
+    # The VM-wide reading costs a container start; every sixth sample.
+    if [ $((n % 6)) -eq 0 ]; then
+        printf '%s\tvm-available\t%s\n' "${t}" "$(vm_available_mib)" >>"${out}"
+    fi
+    n=$((n + 1))
+    sleep "${every}"
+done
+summary
