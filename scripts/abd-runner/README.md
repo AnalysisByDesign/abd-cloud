@@ -227,15 +227,16 @@ The run seen so far was small: run 51014909201, two covered shards of about 5,90
 
 Next: run `abd-runner-memstats` over a full covered run (a release or epic PR, or a `suite=full` dispatch), and set the caps a margin above its peaks. If four slots then fit 10.2 GiB, keep four; if not, the choice is three slots or a smaller margin.
 
-Before and after (2026-12-22):
+Before and after (2026-12-22, deployed and checked on the mini the same day):
 
 | | Before | After |
 |---|---|---|
-| Colima VM | 12 GiB (11.65 usable), 8 CPUs | 13 GiB, 8 CPUs |
-| Swap in the VM | none, swappiness 60 | 4 GiB, swappiness 10 |
+| Colima VM | 12 GiB (11.65 usable), 8 CPUs | 13 GiB (12.64 usable), 8 CPUs |
+| Swap in the VM | none, swappiness 60 | 4 GiB `/swapfile`, swappiness 10 |
 | `ci` slots | 6 | 4 |
 | Caps per slot (runner + engine) | 2.5 + 1.25 = 3.75 GiB | unchanged, pending a full covered run |
 | All `ci` caps together | 22.5 GiB | 15 GiB |
+| VM `MemAvailable` | 7.23 GB with jobs running | 10.6 GiB idle, just after the restart |
 
 Set the two caps from measured peaks, never from guesses. A job that exceeds its own slot's cap is killed inside the slot (exit 137), so each cap must sit above that container's peak, and the pair must fit the per-slot line above. To measure, run `abd-runner-memstats` as the runner account during a Tulox run with covered Pest shards. It samples every slot's runner and engine and the VM's `MemAvailable`, and prints each slot's peak at the end:
 
