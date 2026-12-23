@@ -42,10 +42,14 @@ if [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
 fi
 
 # The registry password goes in a throwaway config, not the account's own.
+# Written directly: docker login on macOS saves to the keychain, which a
+# LaunchDaemon cannot use.
 DOCKER_CONFIG="$(mktemp -d)"
 export DOCKER_CONFIG
 trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
-ecr get-login-password | docker login --username AWS --password-stdin "${registry}" >/dev/null 2>&1
+ecr get-login-password \
+    | jq -Rc --arg registry "${registry}" '{auths: {($registry): {auth: ("AWS:" + . | @base64)}}}' \
+        >"${DOCKER_CONFIG}/config.json"
 
 ref="${source}@${digest}"
 log "${tag}: pulling ${digest}"
