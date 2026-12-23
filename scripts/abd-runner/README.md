@@ -24,6 +24,7 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 | `com.abd.github-runner.supervise-<n>` | `abd-runner-supervise <n>` | KeepAlive, one per slot | Starts the slot's engine if needed, resets the slot, checks disk (Sizing, Disk), mints a just-in-time config through the GitHub App, runs one runner for one job, repeats |
 | `com.abd.github-runner.heartbeat` | `abd-runner-heartbeat` | every 5 min | If a runner with our labels is online, the shared engine answers and the Mac has `HOST_MIN_FREE_GB` free, writes the Unix time to `RUNNER_HEARTBEAT` |
 | `com.abd.github-runner.automode` | `abd-mode-auto` | every minute, as root | Counts CI jobs queued for our runners across the runner group's repositories, and our busy runners. Image generation mode is the default: `AUTO_CI_MIN_QUEUED` (1) or more queued switches to `ci`, after the image in progress; nothing queued and nothing running on any slot, for `AUTO_IMAGEGEN_HOLD_MINUTES` (15) minutes, switches back. `abd-mode auto off` stops it switching |
+| `com.abd.github-runner.image` | `abd-runner-image` | hourly | Moves `abd/github-runner:host` to the newest runner image in ECR, once it has passed a start check (Operate, Runner image updates) |
 | `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside each slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
 
 `lib.sh` holds settings, the App JWT and the API helper. `install.sh` installs and removes the daemons.
@@ -35,9 +36,10 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 | `/Users/svc-ghrunner/abd-runner/` | root, 755 | The scripts, copied by `install.sh`. Root-owned so the account cannot change its own code |
 | `/Users/svc-ghrunner/etc/abd-runner.env` | svc-ghrunner, 600 | Settings (from `abd-runner.env.example`) |
 | `/Users/svc-ghrunner/etc/github-app.pem` | svc-ghrunner, 400 | GitHub App private key |
-| `/Users/svc-ghrunner/src/abd-cloud-containers/` | svc-ghrunner | Copy of the image repository, for building the runner image |
+| `/Users/svc-ghrunner/etc/runner-image.digest` | svc-ghrunner | The last ECR image applied |
+| `/Users/svc-ghrunner/.aws/` | svc-ghrunner, 600 files | Access key and profile for pulling the runner image (step 8) |
 | `/Users/svc-ghrunner/Library/Logs/abd-runner/` | svc-ghrunner | One log per daemon |
-| On the shared engine: image `abd/github-runner:host`; volumes `abd-runner-cache`, `abd-runner-docker-<n>`, `abd-runner-work-<n>`, `abd-runner-sock-<n>` | | The runner image; the shared Composer, npm and tool cache; per slot, its engine's data, its work folder (`/home/runner/work`, the hosted runners' path, in every slot) and its engine's socket |
+| On the shared engine: images `abd/github-runner:host` and `:host-previous`; volumes `abd-runner-cache`, `abd-runner-docker-<n>`, `abd-runner-work-<n>`, `abd-runner-sock-<n>` | | The runner image and the one before it; the shared Composer, npm and tool cache; per slot, its engine's data, its work folder (`/home/runner/work`, the hosted runners' path, in every slot) and its engine's socket |
 
 Everything of ours on the shared engine carries the label `com.abd.github-runner`.
 
@@ -57,7 +59,7 @@ gh repo clone AnalysisByDesign/abd-cloud ~/Projects/abd-cloud
 gh repo clone AnalysisByDesign/abd-cloud-containers ~/Projects/abd-cloud-containers
 ```
 
-Only `abd-admin` holds a GitHub token. `svc-ghrunner` never gets one: it receives code through `sudo install` (step 9) and `sudo rsync` (step 8).
+Only `abd-admin` holds a GitHub token. `svc-ghrunner` never gets one: it receives code through `sudo install` (step 9).
 
 ### 1. Service account
 
@@ -150,21 +152,20 @@ sudo launchctl kickstart -k system/com.tulox.dev-stack
 
 ### 8. Runner image
 
-Built from `main` of `abd-cloud-containers`, as `svc-ghrunner`, on the shared engine. Tagged `host` by hand, so no pull request can change the runner it runs on.
+`abd-runner-image` keeps `abd/github-runner:host` on the newest image in ECR (Operate, Runner image updates). It pulls as the IAM user `github-runner-pull-mini`, which can only assume the role `github-runner-pull`, which can only read `abd/github-runner` (`abd-cloud-params`, `account-global/container-registry`).
+
+Create an access key for the user in the IAM console, then on the Mac mini (Homebrew needs `awscli`):
 
 ```bash
-cd ~/Projects/abd-cloud-containers && git switch main && git pull
-sudo rsync -a --delete ./ /Users/svc-ghrunner/src/abd-cloud-containers/
-sudo chown -R svc-ghrunner:staff /Users/svc-ghrunner/src
-sudo -u svc-ghrunner -H bash -lc 'export PATH=/opt/homebrew/bin:$PATH;
-  export DOCKER_HOST=unix:///Users/svc-colima/.colima/default/docker.sock;
-  cd ~/src/abd-cloud-containers &&
-  make build IMAGE=base && make build IMAGE=php PHP=8.5 TARGET=dev &&
-  make build IMAGE=github-runner && make test IMAGE=github-runner &&
-  docker tag abd/github-runner:$(sed -n "s/^ARG RUNNER_VERSION=//p" images/github-runner/Dockerfile) abd/github-runner:host'
+sudo -u svc-ghrunner -H bash -lc 'export PATH=/opt/homebrew/bin:$PATH; umask 077; cd ~
+  aws configure --profile abd-runner-ecr-source     # prompts for the key; region eu-west-1
+  aws configure set --profile abd-runner-ecr role_arn arn:aws:iam::800653036500:role/github-runner-pull
+  aws configure set --profile abd-runner-ecr source_profile abd-runner-ecr-source
+  aws configure set --profile abd-runner-ecr region eu-west-1
+  aws sts get-caller-identity --profile abd-runner-ecr'
 ```
 
-Once WP-02 has ECR, pull the pushed image by digest and tag that instead.
+The last command must show the role. The daemon pulls the first image as soon as step 9 installs it; the slots log errors and retry until it has.
 
 ### 9. Install the daemons
 
@@ -287,12 +288,24 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   ```
 
 - **Fall back to hosted runners**: stop the daemons, or delete `RUNNER_HEARTBEAT`. Workflows switch once the heartbeat is 15 minutes old.
-- **Upgrade the runner**: GitHub stops sending jobs to runners more than 30 days behind the latest release. Bump it in `abd-cloud-containers`, merge, then repeat step 8. Each slot picks up the new `host` image with its next job.
+- **Upgrade the runner**: GitHub stops sending jobs to runners more than 30 days behind the latest release. Bump it in `abd-cloud-containers` and merge; the build pushes the new image and the Mac mini picks it up within the hour.
+- **Runner image updates**: `abd-cloud-containers` builds, tests and pushes a runner image from `main` every night, and after every `patch` run. Within the hour `abd-runner-image` pulls it, checks that PHP, the runner and the Docker CLI start, and moves the `host` tag. Each slot takes it with its next job, so no job is interrupted, but an idle slot stays on the old image until it has run one. A failed pull or check leaves the tag alone and is retried each hour.
+
+  ```bash
+  tail /Users/svc-ghrunner/Library/Logs/abd-runner/image.log            # updates and failures only; silent when current
+  sudo launchctl kickstart system/com.abd.github-runner.image           # check now
+  # roll back (as an account in docker-users, with DOCKER_HOST set to the shared engine):
+  docker tag abd/github-runner:host-previous abd/github-runner:host
+  ```
+
+  A rollback holds until a newer image is pushed, normally the next night. To hold it longer, empty `RUNNER_IMAGE_SOURCE` in `abd-runner.env`; no restart is needed.
+- **Rotate the ECR key**: create a second key for `github-runner-pull-mini`, repeat step 8, run a check, then delete the old key.
 - **Upgrade the slot engine**: change `DIND_IMAGE`, then `sudo launchctl kickstart -k` each supervisor while its slot is idle; the engine restarts on the new image with its cache volume intact.
 - **Rotate the App key**: generate a new key in the App, repeat step 5, delete the old key in the App.
 
 ## Backups
 
+- Not backed up: the ECR key. Create a new one on a rebuild (step 8).
 - `etc/abd-runner.env` and `etc/github-app.pem` (the key also goes in the password manager).
 - Excluded: the image and every volume (all rebuildable).
 
@@ -301,6 +314,7 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
 - **Isolation is against accidents, not hostile code.** A job reaches only its slot's engine, so `docker ps`, `rm` and `prune` inside a job cannot reach the dev stack or the other slot. The slot's engine is privileged, though, so deliberately malicious code could break out to the shared VM, and from there to the dev stack. Acceptable because the runner group admits selected private repositories only, all pushed by one person, never public ones or forks.
 - The shared VM mounts `svc-colima`'s home folder (Colima's default). `svc-ghrunner`'s home, with `~/etc`, is not mounted into any VM, so jobs cannot reach the App key.
 - The App key is read only by `openssl` when minting a token. Runner containers get a single-use config, unset before the runner starts.
+- The ECR key can only read `abd/github-runner`. Only `main` of `abd-cloud-containers` can push there, so whoever can merge to it can change the runner.
 - Nothing listens on TCP: each slot's engine has a Unix socket only, readable by the runner's group.
 
 ## From the separate-VM layout (before 2026-11-11)
