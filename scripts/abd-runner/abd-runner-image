@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Hourly (launchd): keep RUNNER_IMAGE, the tag the slots run, on the newest
+# runner image in ECR. abd-cloud-containers builds and tests one from main
+# every night and after every patch run; only main can push there, so a pull
+# request still cannot change the runner it runs on.
+#
+# A new image is pulled by digest and must start PHP, the runner and the
+# Docker CLI before the tag moves. Any failure leaves the tag where it was.
+# Slots take the new image with their next job; running jobs are not touched.
+#
+# The image it replaces stays as <repository>:host-previous. Each digest is
+# applied once (STATE_FILE), so a tag moved back by hand stays there until a
+# newer image is pushed. Empty RUNNER_IMAGE_SOURCE turns updates off.
+set -euo pipefail
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+
+source="${RUNNER_IMAGE_SOURCE:-}"
+state_file="${STATE_FILE:-${HOME}/etc/runner-image.digest}"
+
+if [ -z "${source}" ]; then
+    log "RUNNER_IMAGE_SOURCE is empty; automatic updates are off"
+    exit 0
+fi
+
+registry="${source%%/*}"
+region="$(cut -d. -f4 <<<"${registry}")"
+ecr() { aws ${RUNNER_ECR_PROFILE:+--profile "${RUNNER_ECR_PROFILE}"} --region "${region}" ecr "$@"; }
+
+newest="$(ecr describe-images --repository-name "${source#*/}" --filter tagStatus=TAGGED --output json \
+    | jq -er '.imageDetails | max_by(.imagePushedAt) | [.imageDigest, (.imageTags | max_by(length))] | @tsv')"
+IFS=$'\t' read -r digest tag <<<"${newest}"
+
+if [ "$(cat "${state_file}" 2>/dev/null)" = "${digest}" ]; then
+    exit 0
+fi
+
+free="$(host_free_gb)"
+if [ "${free}" -lt "${HOST_MIN_FREE_GB}" ]; then
+    log "${tag}: Mac has ${free} GB free (minimum ${HOST_MIN_FREE_GB}); not pulled"
+    exit 1
+fi
+
+# The registry password goes in a throwaway config, not the account's own.
+DOCKER_CONFIG="$(mktemp -d)"
+export DOCKER_CONFIG
+trap 'rm -rf "${DOCKER_CONFIG}"' EXIT
+ecr get-login-password | docker login --username AWS --password-stdin "${registry}" >/dev/null 2>&1
+
+ref="${source}@${digest}"
+log "${tag}: pulling ${digest}"
+docker pull --quiet "${ref}" >/dev/null
+
+if ! found="$(docker run --rm --network none --label com.abd.github-runner=image-check --entrypoint sh "${ref}" -ec '
+        php -r "echo \"PHP \", PHP_VERSION, \", runner \";"
+        ./bin/Runner.Listener --version
+        docker --version >/dev/null')"; then
+    log "${tag}: failed its start check; ${RUNNER_IMAGE} not moved"
+    exit 1
+fi
+
+if docker image inspect "${RUNNER_IMAGE}" >/dev/null 2>&1; then
+    docker tag "${RUNNER_IMAGE}" "${RUNNER_IMAGE}-previous"
+fi
+docker tag "${ref}" "${RUNNER_IMAGE}"
+printf '%s\n' "${digest}" >"${state_file}"
+log "${tag}: ${RUNNER_IMAGE} moved (${found}); slots take it with their next job"
+
+# The two local tags hold the images worth keeping. Without the ECR reference,
+# the image before host-previous is unreferenced and removed.
+docker image rm "${ref}" >/dev/null || log "could not remove ${ref}"

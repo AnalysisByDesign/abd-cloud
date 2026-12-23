@@ -32,6 +32,16 @@ variable "pull_policy_name" {
   default     = ""
 }
 
+variable "pull_users" {
+  description = "Read-only pull access for machines outside AWS, keyed by a short name. Each entry creates a role that can pull and describe the listed repositories, and an IAM user that can only assume that role. The user's access key is created by hand, never by Terraform, so the secret stays out of state."
+  type = map(object({
+    user_name    = string       # Name of the IAM user
+    role_name    = string       # Name of the IAM role it assumes
+    repositories = list(string) # Keys of var.repositories, e.g. abd/github-runner
+  }))
+  default = {}
+}
+
 # ============================================================================================
 #                                      End of Variable Declarations
 # ============================================================================================

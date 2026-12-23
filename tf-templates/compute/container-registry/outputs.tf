@@ -22,3 +22,8 @@ output "pull_policy_arn" {
   description = "Managed IAM policy ARN to attach to ECS execution roles (null when disabled)"
   value       = one(aws_iam_policy.pull[*].arn)
 }
+
+output "pull_user_role_arns" {
+  description = "Pull role ARNs, keyed by name. The role_arn in the pulling machine's AWS profile"
+  value       = { for key, role in aws_iam_role.pull : key => role.arn }
+}
