@@ -12,6 +12,7 @@ ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-${HOME}/etc/abd-runner.env}"
 : "${DIND_IMAGE:=docker:29.9.2-dind}" "${DIND_MEMORY:=2g}" "${DIND_CPUS:=2}"
 : "${RUNNER_MEMORY:=1536m}" "${RUNNER_CPUS:=2}"
 : "${SLOT_CACHE_MAX_GB:=12}" "${HOST_MIN_FREE_GB:=25}" "${VM_MIN_FREE_GB:=15}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
+: "${DISPATCH_REPO:=}" "${ALERT_REPO:=}"
 export DOCKER_HOST
 
 GH_API=https://api.github.com
@@ -55,7 +56,9 @@ gh_app_jwt() {
 }
 
 # Installation token for the App. GH_TOKEN, if set, is used instead
-# (testing only).
+# (testing only). An optional JSON body narrows the token to some repositories
+# and permissions; GitHub refuses it if the App does not hold them.
+#   gh_token [json-body]
 gh_token() {
     if [ -n "${GH_TOKEN:-}" ]; then
         printf '%s' "${GH_TOKEN}"
@@ -65,6 +68,7 @@ gh_token() {
     curl -fsS -X POST \
         -H "Authorization: Bearer $(gh_app_jwt)" \
         -H "Accept: application/vnd.github+json" \
+        ${1:+-d "$1"} \
         "${GH_API}/app/installations/${GH_APP_INSTALLATION_ID}/access_tokens" | jq -er .token
 }
 

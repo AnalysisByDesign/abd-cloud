@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Every 5 minutes (launchd): say when a slot has stopped taking jobs for want
+# of disk. A supervisor waiting for space keeps ${STATE_DIR}/disk-wait-<slot>
+# (when the wait began, then the Mac's and the VM's free GB). Once that wait
+# passes STUCK_MINUTES this opens one issue for the slot in ALERT_REPO, keeps
+# its figures current without adding comments, and closes it when the slot
+# takes jobs again. On 2026-12-29 two slots waited over two hours unnoticed.
+#
+# Separate from the heartbeat, which stops early when the Mac is short of
+# space: exactly when this has to speak.
+#
+# Off while ALERT_REPO is empty. The App needs Issues: read and write.
+set -euo pipefail
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+
+[ -n "${ALERT_REPO}" ] || exit 0
+
+STUCK_MINUTES="${STUCK_MINUTES:-30}"
+state_dir="${STATE_DIR:-${HOME}/etc}"
+now="$(date +%s)"
+token=""
+
+need_token() {
+    [ -z "${token}" ] || return 0
+    token="$(gh_token "$(jq -nc --arg r "${ALERT_REPO#*/}" '{repositories: [$r], permissions: {issues: "write"}}')")" || {
+        log "no token with Issues: write on ${ALERT_REPO} (README, step 3)"
+        exit 1
+    }
+}
+
+for file in "${state_dir}"/disk-wait-*; do
+    [ -e "${file}" ] || continue
+    slot="${file##*-}"
+    read -r since mac vm <"${file}" || continue
+    # Not refreshed for 15 minutes: its supervisor died, so it says nothing.
+    [ $((now - $(stat -f %m "${file}"))) -lt 900 ] || continue
+    minutes=$(((now - since) / 60))
+    [ "${minutes}" -ge "${STUCK_MINUTES}" ] || continue
+
+    need_token
+    title="CI runner slot ${slot} is not taking jobs: short of disk"
+    body="$(printf '%s\n' \
+        "Slot ${slot} on \`$(hostname -s)\` has waited for disk space since $(date -u -r "${since}" '+%Y-%m-%d %H:%M') UTC (${minutes} minutes)." \
+        "" \
+        "| Disk | Free | Minimum |" \
+        "|---|---|---|" \
+        "| Colima VM | ${vm} GB | ${VM_MIN_FREE_GB} GB |" \
+        "| Mac | ${mac} GB | ${HOST_MIN_FREE_GB} GB |" \
+        "" \
+        "Jobs queue until there is room. As \`abd-admin\`, in \`/Users/svc-ghrunner/abd-runner\`: \`sudo ./abd-runner-cleanup --dry-run\`, then without the flag." \
+        "" \
+        "Raised by \`abd-runner-stuck\` (abd-cloud), which updates the figures above and closes this when the slot takes jobs again.")"
+    number="$(gh_api "${token}" GET "repos/${ALERT_REPO}/issues?state=open&per_page=100" \
+        | jq -r --arg t "${title}" '[.[] | select(.title == $t and (has("pull_request") | not))][0].number // empty')"
+    if [ -n "${number}" ]; then
+        gh_api "${token}" PATCH "repos/${ALERT_REPO}/issues/${number}" "$(jq -nc --arg b "${body}" '{body: $b}')" >/dev/null
+    else
+        number="$(gh_api "${token}" POST "repos/${ALERT_REPO}/issues" \
+            "$(jq -nc --arg t "${title}" --arg b "${body}" '{title: $t, body: $b, labels: ["infra", "blocker"]}')" | jq -er .number)"
+        log "slot ${slot}: waiting ${minutes} minutes for disk; opened #${number}"
+    fi
+    printf '%s\n' "${number}" >"${state_dir}/stuck-issue-${slot}"
+done
+
+# Slots whose wait is over: the supervisor deleted the file when it found
+# room, or when it was stopped.
+for file in "${state_dir}"/stuck-issue-*; do
+    [ -e "${file}" ] || continue
+    slot="${file##*-}"
+    [ ! -e "${state_dir}/disk-wait-${slot}" ] || continue
+    number="$(cat "${file}")"
+    need_token
+    gh_api "${token}" POST "repos/${ALERT_REPO}/issues/${number}/comments" \
+        "$(jq -nc --arg b "Slot ${slot} is no longer waiting for disk." '{body: $b}')" >/dev/null
+    gh_api "${token}" PATCH "repos/${ALERT_REPO}/issues/${number}" '{"state":"closed","state_reason":"completed"}' >/dev/null
+    rm -f "${file:?}"
+    log "slot ${slot}: no longer waiting; closed #${number}"
+done

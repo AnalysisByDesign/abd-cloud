@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Every 5 minutes (launchd): start the Tulox workflows that run on a schedule,
+# on time. GitHub starts its own scheduled runs hours late (the 05:07 nightly
+# began between 11:37 and 14:06 UTC in the week to 2026-12-29), so those
+# workflows have no `schedule:` of their own and this is what starts them.
+#
+#   nightly-epics.yml   every day at 05:07 UTC
+#   ktlo-weekly.yml     Wednesdays at 07:07 UTC (mode weekly, its default)
+#
+# Each is started once a day. If the mini was off or GitHub refused at that
+# time, it is tried again every 5 minutes for CATCH_UP_MINUTES. A run that
+# already exists for the day, such as one started by hand, counts as done.
+#
+# Off while DISPATCH_REPO is empty. The App needs Actions: read and write.
+set -euo pipefail
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+
+[ -n "${DISPATCH_REPO}" ] || exit 0
+
+CATCH_UP_MINUTES="${CATCH_UP_MINUTES:-360}"
+state_dir="${STATE_DIR:-${HOME}/etc}"
+now="${ABD_NOW:-$(date +%s)}"   # overridable for testing only
+today="$(date -u -r "${now}" +%Y-%m-%d)"
+weekday="$(date -u -r "${now}" +%u)"
+minute=$((10#$(date -u -r "${now}" +%H) * 60 + 10#$(date -u -r "${now}" +%M)))
+token=""
+failed=0
+
+# start_if_due <workflow> <weekday, or *> <HH:MM> <HH:MM a run counts from> [title to ignore]
+start_if_due() {
+    local workflow="$1" day="$2" at="$3" since="$4" ignore="${5:-}" due state runs
+    [ "${day}" = '*' ] || [ "${day}" = "${weekday}" ] || return 0
+    due=$((10#${at%:*} * 60 + 10#${at#*:}))
+    [ "${minute}" -ge "${due}" ] && [ "${minute}" -lt $((due + CATCH_UP_MINUTES)) ] || return 0
+    state="${state_dir}/dispatched-${workflow%.yml}"
+    [ "$(cat "${state}" 2>/dev/null)" != "${today}" ] || return 0
+
+    if [ -z "${token}" ]; then
+        token="$(gh_token "$(jq -nc --arg r "${DISPATCH_REPO#*/}" '{repositories: [$r], permissions: {actions: "write"}}')")" || {
+            log "no token with Actions: write on ${DISPATCH_REPO} (README, step 3)"
+            token=""
+            return 1
+        }
+    fi
+    runs="$(gh_api "${token}" GET "repos/${DISPATCH_REPO}/actions/workflows/${workflow}/runs?per_page=50&created=%3E%3D${today}T${since}:00Z" \
+        | jq --arg ignore "${ignore}" '[.workflow_runs[] | select($ignore == "" or .display_title != $ignore)] | length')" || {
+        log "${workflow}: could not read its runs; trying again in 5 minutes"
+        return 1
+    }
+    if [ "${runs}" -gt 0 ]; then
+        log "${workflow}: already ran today; not started"
+    elif gh_api "${token}" POST "repos/${DISPATCH_REPO}/actions/workflows/${workflow}/dispatches" '{"ref":"main"}' >/dev/null; then
+        log "${workflow}: started"
+    else
+        log "${workflow}: GitHub refused the start; trying again in 5 minutes"
+        return 1
+    fi
+    printf '%s\n' "${today}" >"${state}"
+}
+
+# A nightly run by hand before 05:00 does not replace the 05:07 one. Any
+# weekly KTLO run that day does; a mid-week release does not.
+start_if_due nightly-epics.yml '*' 05:07 05:00 || failed=1
+start_if_due ktlo-weekly.yml 3 07:07 00:00 'KTLO midweek' || failed=1
+exit "${failed}"
