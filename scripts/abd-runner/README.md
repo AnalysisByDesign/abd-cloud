@@ -26,7 +26,9 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 | `com.abd.github-runner.automode` | `abd-mode-auto` | every minute, as root | Counts CI jobs queued for our runners across the runner group's repositories, and our busy runners. Image generation mode is the default: `AUTO_CI_MIN_QUEUED` (1) or more queued switches to `ci`, after the image in progress; nothing queued and nothing running on any slot, for `AUTO_IMAGEGEN_HOLD_MINUTES` (15) minutes, switches back. `abd-mode auto off` stops it switching |
 | `com.abd.github-runner.image` | `abd-runner-image` | hourly | Moves `abd/github-runner:host` to the newest runner image in ECR, once it has passed a start check (Operate, Runner image updates) |
 | `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside each slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
-| `com.abd.github-runner.cleanup` | `abd-runner-cleanup` (as root) | daily 05:30 | The shared engine's dangling images and day-old build cache, superseded dated tags of `abd/github-runner`, `abd/base` and `abd/php` (the two newest per prefix kept, undated tags never touched), idle slots' images over six hours old, runner logs over 50 MB. Never a volume or a container. By hand: `sudo ./abd-runner-cleanup --dry-run`, then without the flag; `--aggressive` after an outage |
+| `com.abd.github-runner.cleanup` | `abd-runner-cleanup` (as root) | daily 05:30 | The shared engine's dangling images and day-old build cache; `abd/github-runner` tags other than `host` and `host-previous`; superseded dated tags of `abd/base` and `abd/php` (the two newest per prefix kept); the volumes of retired slots, those above `CI_SLOTS`; idle slots' images over six hours old; runner logs over 50 MB. Never any other volume, never a running container. By hand: `sudo ./abd-runner-cleanup --dry-run`, then without the flag; `--aggressive` after an outage |
+
+launchd uses the mini's local time, which is set to GMT all year, so these are UTC.
 
 `lib.sh` holds settings, the App JWT and the API helper. `install.sh` installs and removes the daemons.
 
@@ -266,14 +268,15 @@ To recover a full Mac: stop the supervisors (Operate), then with `DOCKER_HOST` s
 
 ```bash
 sudo launchctl kickstart -k system/com.abd.github-runner.supervise-1   # replace slot 1's runner (and its engine if stopped)
-sudo ./install.sh                     # after changing RUNNER_COUNT or updating the scripts
+sudo ./install.sh                     # after updating the scripts; replaces the slots one at a time, each once its job ends
+sudo ./install.sh --now               # replace them at once; running jobs fail and need a re-run
 sudo ./install.sh remove              # stop and remove all the daemons; each slot's engine stops with it (volumes kept)
 # reset a slot completely (daemons removed): its engine's data and work folder
 sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.colima/default/docker.sock PATH=/opt/homebrew/bin:$PATH;
   docker volume rm abd-runner-docker-1 abd-runner-work-1 abd-runner-sock-1'
 ```
 
-- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 4, Sizing); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` installs and starts `RUNNER_COUNT` slots, so run `abd-mode` again after it.
+- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 4, Sizing); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` keeps the current mode's slot count, so nothing needs switching after it; `RUNNER_COUNT` only counts before the first switch.
 
   ```bash
   sudo ./abd-mode status

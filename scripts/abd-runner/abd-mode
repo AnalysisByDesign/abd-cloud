@@ -5,6 +5,8 @@
 #   sudo abd-mode ci        [--now]   mflux stopped, CI_SLOTS runner slots
 #   sudo abd-mode imagegen  [--now]   IMAGEGEN_SLOTS runner slots, mflux started
 #   sudo abd-mode auto      on|off    abd-mode-auto may (on) or may not switch
+#        abd-mode slots               slots the current mode runs (0: never
+#                                     switched), and the most any mode runs
 #
 # mflux here means the server, its watchdog and the image workers that feed
 # it (MFLUX_WORKERS). The workers stop with the server so none of them claims
@@ -72,7 +74,7 @@ log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'abd-mode: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '4,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,10p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 }
 
@@ -288,6 +290,16 @@ mode_imagegen() {
     log "mode imagegen: ${IMAGEGEN_SLOTS} runner slots, mflux started (the model loads on first use)"
 }
 
+slots() {
+    local current=0 most="${CI_SLOTS}"
+    case "$(cat "${STATE_FILE}" 2>/dev/null)" in
+        ci) current="${CI_SLOTS}" ;;
+        imagegen) current="${IMAGEGEN_SLOTS}" ;;
+    esac
+    [ "${IMAGEGEN_SLOTS}" -gt "${most}" ] && most="${IMAGEGEN_SLOTS}"
+    echo "${current} ${most}"
+}
+
 status() {
     local n top mode
     mode="$(cat "${STATE_FILE}" 2>/dev/null || echo 'unknown (never switched)')"
@@ -324,6 +336,7 @@ done
 
 case "${cmd}" in
     status) status ;;
+    slots) slots ;;
     ci | imagegen)
         [ "$(id -u)" -eq 0 ] || die "run with sudo"
         take_lock
