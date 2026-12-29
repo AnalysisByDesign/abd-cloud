@@ -13,6 +13,10 @@ ABD_RUNNER_ENV="${ABD_RUNNER_ENV:-${HOME}/etc/abd-runner.env}"
 : "${RUNNER_MEMORY:=1536m}" "${RUNNER_CPUS:=2}"
 : "${SLOT_CACHE_MAX_GB:=12}" "${HOST_MIN_FREE_GB:=25}" "${VM_MIN_FREE_GB:=15}" "${HOST_DATA_PATH:=/System/Volumes/Data}"
 : "${DISPATCH_REPO:=}" "${ALERT_REPO:=}"
+: "${CI_MYSQL:=off}" "${CI_MYSQL_IMAGE:=mysql:8.4}" "${CI_MYSQL_MEMORY:=2g}" "${CI_MYSQL_CPUS:=4}"
+: "${CI_MYSQL_BUFFER_POOL:=1G}" "${CI_MYSQL_STALE_HOURS:=6}"
+: "${CI_MYSQL_PASSWORD_FILE:=${HOME}/etc/ci-mysql.password}"
+: "${CI_MYSQL_SOCK_VOLUME:=${CONTAINER_NAME}-mysql-sock}"
 export DOCKER_HOST
 
 GH_API=https://api.github.com

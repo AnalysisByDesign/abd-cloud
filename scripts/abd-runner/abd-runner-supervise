@@ -249,6 +249,17 @@ while true; do
     runner_id="$(jq -r .runner.id <<<"${resp}")"
     log "slot ${slot}: runner ${runner_id} registered, waiting for a job"
 
+    # The shared MySQL for tests (abd-runner-mysql): its socket and login. A
+    # job that finds none of this starts its own MySQL in the slot.
+    mysql_args=()
+    if [ "${CI_MYSQL}" = on ] && [ -s "${CI_MYSQL_PASSWORD_FILE}" ]; then
+        ABD_CI_MYSQL_PASSWORD="$(cat "${CI_MYSQL_PASSWORD_FILE}")"
+        export ABD_CI_MYSQL_PASSWORD
+        mysql_args=(-v "${CI_MYSQL_SOCK_VOLUME}:/run/abd-ci-mysql:ro"
+            -e ABD_CI_MYSQL_SOCKET=/run/abd-ci-mysql/mysqld.sock
+            -e ABD_CI_MYSQL_USER=ci -e ABD_CI_MYSQL_PASSWORD)
+    fi
+
     ACTIONS_RUNNER_JITCONFIG="$(jq -r .encoded_jit_config <<<"${resp}")" \
         docker run --rm --name "${name}" --label "${label}" \
             --network "container:${dind}" \
@@ -262,6 +273,7 @@ while true; do
             -v "${vol_sock}:${sock_dir}" \
             -v "${vol_work}:${work}" \
             -v "${CACHE_VOLUME}:/cache" \
+            ${mysql_args[@]+"${mysql_args[@]}"} \
             "${RUNNER_IMAGE}" &
     # Waiting in the background lets the TERM trap run immediately.
     wait $! || log "slot ${slot}: runner ${runner_id} exited with $?"

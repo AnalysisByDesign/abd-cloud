@@ -29,6 +29,7 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 | `com.abd.github-runner.cleanup` | `abd-runner-cleanup` (as root) | daily 05:30 | The shared engine's dangling images and day-old build cache; `abd/github-runner` tags other than `host` and `host-previous`; superseded dated tags of `abd/base` and `abd/php` (the two newest per prefix kept); the volumes of retired slots, those above `CI_SLOTS`; idle slots' images over six hours old; runner logs over 50 MB. Never any other volume, never a running container. By hand: `sudo ./abd-runner-cleanup --dry-run`, then without the flag; `--aggressive` after an outage |
 | `com.abd.github-runner.dispatch` | `abd-runner-dispatch` | every 5 min | Starts Tulox's `nightly-epics.yml` daily at 05:07 UTC and `ktlo-weekly.yml` on Wednesdays at 07:07 UTC, once each, trying again for six hours if the mini was off or GitHub refused. These workflows have no `schedule:` of their own, because GitHub ran it hours late. Off while `DISPATCH_REPO` is empty |
 | `com.abd.github-runner.stuck` | `abd-runner-stuck` | every 5 min | Opens one issue per slot that has waited over 30 minutes for disk space, keeps its figures current, and closes it when the slot takes jobs again. Off while `ALERT_REPO` is empty |
+| `com.abd.github-runner.mysql` | `abd-runner-mysql` | every minute | Keeps the slots' shared MySQL running and clears schemas left by killed jobs (Shared MySQL). Off while `CI_MYSQL` is `off` |
 
 launchd uses the mini's local time, which is set to GMT all year, so these are UTC.
 
@@ -42,6 +43,7 @@ launchd uses the mini's local time, which is set to GMT all year, so these are U
 | `/Users/svc-ghrunner/etc/abd-runner.env` | svc-ghrunner, 600 | Settings (from `abd-runner.env.example`) |
 | `/Users/svc-ghrunner/etc/github-app.pem` | svc-ghrunner, 400 | GitHub App private key |
 | `/Users/svc-ghrunner/etc/runner-image.digest` | svc-ghrunner | The last ECR image applied |
+| `/Users/svc-ghrunner/etc/ci-mysql.password` | svc-ghrunner, 600 | The shared MySQL's password, generated on first use |
 | `/Users/svc-ghrunner/.aws/` | svc-ghrunner, 600 files | Access key and profile for pulling the runner image (step 8) |
 | `/Users/svc-ghrunner/Library/Logs/abd-runner/` | svc-ghrunner | One log per daemon |
 | On the shared engine: images `abd/github-runner:host` and `:host-previous`; volumes `abd-runner-cache`, `abd-runner-docker-<n>`, `abd-runner-work-<n>`, `abd-runner-sock-<n>` | | The runner image and the one before it; the shared Composer, npm and tool cache; per slot, its engine's data, its work folder (`/home/runner/work`, the hosted runners' path, in every slot) and its engine's socket |
@@ -265,6 +267,29 @@ The Colima VM's disk is a sparse file on the Mac's data volume (`HOST_DATA_PATH`
 mflux's models (about 80 GB) share the volume; keep at least `HOST_MIN_FREE_GB` plus two slots' caps free beyond them.
 
 To recover a full Mac: stop the supervisors (Operate), then with `DOCKER_HOST` set to the shared engine remove our containers and volumes (`docker rm -f $(docker ps -aq --filter label=com.abd.github-runner)`; `docker volume rm $(docker volume ls -q | grep '^abd-runner-')`), trim (`sudo -u svc-colima -H colima ssh -- sudo fstrim -av`) and restart the dev stack if it broke. The runner image survives; the next jobs build without cache.
+
+## Shared MySQL
+
+One MySQL for the tests of every slot (tulox#2403), in place of a `services: mysql` container per job inside each slot. It is the container `abd-runner-mysql` on the shared engine, **never the dev stack's MySQL**. It has no TCP listener: the supervisor mounts its Unix socket, in the volume `abd-runner-mysql-sock`, read-only into each runner.
+
+| What a job finds in its environment | Value |
+|---|---|
+| `ABD_CI_MYSQL_SOCKET` | `/run/abd-ci-mysql/mysqld.sock` |
+| `ABD_CI_MYSQL_USER` | `ci`, which can create, use and drop schemas named `ci_*` and see no others |
+| `ABD_CI_MYSQL_PASSWORD` | from `etc/ci-mysql.password` |
+
+A job creates its own schema, named `ci_<anything>_<unix time>`, and drops it at the end. `abd-runner-mysql` drops any whose time is more than `CI_MYSQL_STALE_HOURS` old. A job must work without the variables, by starting its own MySQL in the slot: that is what happens on hosted runners, while `CI_MYSQL` is `off`, and if the shared one does not answer. Tulox does all of this in `scripts/ci/test-mysql.sh`.
+
+Its data is disposable, so it runs without a binary log, doublewrite or a flush per commit, and replacing the container replaces the data. That happens by itself when it has not answered for a minute (the jobs using it fail and need a re-run) and, once no job holds a schema, when a `CI_MYSQL_*` setting changes.
+
+Switch it on with `CI_MYSQL=on` in `abd-runner.env`. It starts within a minute, and each slot offers it from its next runner. `off` removes it once no job holds a schema.
+
+```bash
+sudo -u svc-ghrunner -H /Users/svc-ghrunner/abd-runner/abd-runner-mysql status   # health, memory, schemas held
+tail /Users/svc-ghrunner/Library/Logs/abd-runner/mysql.log                       # starts, replacements, schemas dropped
+```
+
+While it is new, `DIND_MEMORY` keeps room for a job's own MySQL. Lower it only after a covered run has been measured on the shared one, and remember that image builds from other repositories run under the same cap.
 
 ## Operate
 
