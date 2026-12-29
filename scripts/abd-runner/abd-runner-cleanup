@@ -1,0 +1,131 @@
+#!/bin/bash
+# abd-runner-cleanup: free disk on the abd-dev-001 CI engine without touching
+# anything the dev stack owns. Run as root. Safe to schedule.
+#
+# Never removes a volume that is not a retired runner slot's own (the tulox
+# MySQL volume is demo-critical), never stops or removes a running container,
+# never touches a dind sidecar that has a job running beyond its build cache. Anything it cannot do it reports and skips.
+#
+# Installed and scheduled by install.sh, daily at 05:30 UTC (the mini's clock
+# is GMT all year), after the 05:00 prune. Until 2026-12-29 it lived in the
+# tulox repository with its own plist, which install.sh removed on every run,
+# so it silently stopped.
+#
+# Usage: sudo ./abd-runner-cleanup [--dry-run] [--aggressive]
+#   --dry-run     report what would be pruned, change nothing
+#   --aggressive  also drop ALL unused images inside idle dind sidecars
+#                 (default keeps anything used in the last 6 hours)
+
+set -u
+DRY=0; AGGR=0
+for a in "$@"; do
+  case "$a" in
+    --dry-run) DRY=1 ;;
+    --aggressive) AGGR=1 ;;
+    *) echo "unknown option: $a" >&2; exit 2 ;;
+  esac
+done
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+cd / || exit 1
+CUSER=svc-colima
+LOGDIR=/Users/svc-ghrunner/Library/Logs/abd-runner
+say() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
+dk() { sudo -H -u "$CUSER" docker "$@"; }
+run() { if [ "$DRY" -eq 1 ]; then say "DRY: $*"; else "$@"; fi; }
+
+report() {
+  say "== $1 =="
+  df -h /System/Volumes/Data | tail -1
+  (cd / && sudo -H -u "$CUSER" colima ssh -- df -h / 2>&1 | tail -1) || true
+  dk system df 2>&1
+}
+
+report "before"
+
+# 1. Outer engine: dangling images and build cache older than a day. No volumes.
+say "outer engine: dangling images, build cache older than 24h"
+run sudo -H -u "$CUSER" docker image prune -f
+run sudo -H -u "$CUSER" docker builder prune -f --filter until=24h
+
+# 1b. Outer engine: runner images other than the two the slots can run. Since
+# 2026-12-23 abd-runner-image pulls from ECR and keeps the current image as
+# `host` and the one before it as `host-previous`; every other tag is a local
+# build from before that, tagged and so never pruned (about 5 GB on
+# 2026-12-29). `docker image rm` without -f refuses an image a container
+# uses. Skipped unless `host` exists.
+say "outer engine: abd/github-runner tags other than host and host-previous"
+if dk image inspect abd/github-runner:host >/dev/null 2>&1; then
+  for tag in $(dk image ls abd/github-runner --format '{{.Tag}}' | grep -vxE 'host|host-previous|<none>'); do
+    say "removing abd/github-runner:${tag}"
+    run sudo -H -u "$CUSER" docker image rm "abd/github-runner:${tag}" || say "could not remove abd/github-runner:${tag}, skipped"
+  done
+else
+  say "no abd/github-runner:host; skipped"
+fi
+
+# 1c. Outer engine: superseded dated tags of abd/base and abd/php. For each
+# prefix before the date, keep the two newest. Undated tags are never touched.
+say "outer engine: superseded dated tags of abd/base, abd/php"
+for repo in abd/base abd/php; do
+  dk image ls "$repo" --format '{{.Tag}}' 2>/dev/null |
+    grep -E -- '-[0-9]{4}\.[0-9]{2}\.[0-9]{2}' |
+    sed -E 's/^(.*)-([0-9]{4}\.[0-9]{2}\.[0-9]{2})(.*)$/\1\3 \2 &/' |
+    sort -k1,1 -k2,2r |
+    awk 'seen[$1]++ >= 2 { print $3 }' |
+    while read -r tag; do
+      say "removing ${repo}:${tag}"
+      run sudo -H -u "$CUSER" docker image rm "${repo}:${tag}" || say "could not remove ${repo}:${tag}, skipped"
+    done
+done
+
+# 1d. Outer engine: volumes of retired slots, those above the most slots any
+# mode runs (abd-mode CI_SLOTS). The CI slots went from six to four on
+# 2026-12-22 and slots 5 and 6 left 4.6 GB behind. Only our own per-slot
+# volumes, by exact name; only cache, rebuilt if the slot comes back. Without
+# -f, docker refuses a volume any container uses.
+read -r _ most < <("${HERE}/abd-mode" slots)
+if [ "${most:-0}" -gt 0 ]; then
+  say "outer engine: volumes of slots above ${most}"
+  for vol in $(dk volume ls --format '{{.Name}}' | grep -E '^abd-runner-(docker|work|sock)-[0-9]+$'); do
+    n="${vol##*-}"
+    [ "$n" -gt "$most" ] || continue
+    if launchctl print "system/com.abd.github-runner.supervise-${n}" >/dev/null 2>&1; then
+      say "slot ${n} is running; ${vol} kept"
+      continue
+    fi
+    say "removing ${vol}"
+    run sudo -H -u "$CUSER" docker volume rm "$vol" || say "could not remove ${vol}, skipped"
+  done
+fi
+
+# 2. Each dind sidecar: the runners' own images and build cache live in here.
+for name in $(dk ps --format '{{.Names}}' | grep '^abd-runner-dind-'); do
+  busy=$(dk exec "$name" docker ps -q 2>/dev/null | wc -l | tr -d ' ')
+  # Busy from the moment the runner takes a job (Runner.Worker, as abd-mode),
+  # not from its first container: images it has pulled but not started yet
+  # would otherwise be pruned under it.
+  procs=$(dk top "abd-runner-${name##*-}" -eo pid,args 2>/dev/null)
+  if [ "${busy:-0}" -gt 0 ] || grep -q Runner.Worker <<<"$procs"; then
+    say "$name: running a job, build cache only"
+    run sudo -H -u "$CUSER" docker exec "$name" docker builder prune -f --filter until=6h
+    continue
+  fi
+  say "$name: idle, pruning"
+  if [ "$AGGR" -eq 1 ]; then
+    run sudo -H -u "$CUSER" docker exec "$name" docker system prune -af
+  else
+    run sudo -H -u "$CUSER" docker exec "$name" docker system prune -af --filter until=6h
+  fi
+done
+
+# 3. Host logs: truncate any runner log over 50 MB, keep the tail.
+if [ -d "$LOGDIR" ]; then
+  find "$LOGDIR" -type f -name '*.log' -size +50M | while read -r f; do
+    say "truncating $f"
+    [ "$DRY" -eq 1 ] || { tail -n 2000 "$f" > "$f.tmp" && cat "$f.tmp" > "$f" && rm -f "$f.tmp"; }
+  done
+fi
+
+report "after"
