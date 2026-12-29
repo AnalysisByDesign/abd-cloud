@@ -47,6 +47,8 @@ jobs:
           - abd-wordpress/wordpress-vpc/waf
           - abd-wordpress/wordpress-vpc/app.ecs
           - abd-wordpress/wordpress-vpc/ecs.hosts
+          - abd-wordpress/wordpress-vpc/ci.hosts
+          - abd-wordpress/wordpress-vpc/ci.runners
           - abd-wordpress/wordpress-vpc/svc.hello
           - abd-wordpress/wordpress-vpc/svc.smtp
           - abd-wordpress/wordpress-vpc/hosted-sites/amyegillin.uk
