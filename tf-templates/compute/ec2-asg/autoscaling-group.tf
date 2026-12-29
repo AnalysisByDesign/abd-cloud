@@ -11,6 +11,7 @@ module "autoscaling-group" {
   # Optional variables
   launch_template_id      = module.launch_template.id
   launch_template_version = module.launch_template.latest_version
+  spot_instance_types     = var.asg_spot_instance_types
 
   min_size                  = var.asg_min_size
   desired_capacity          = local.is_ecs_host ? null : var.asg_desired_capacity
