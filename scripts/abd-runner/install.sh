@@ -53,7 +53,7 @@ fi
 
 install -d -o root -g wheel -m 755 "${bin}"
 rm -f "${bin}/abd-runner-colima"   # from the separate-VM layout, before 2026-11-11
-for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-mode abd-mode-auto; do
+for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-mode abd-mode-auto; do
     install -o root -g wheel -m 755 "${src}/${f}" "${bin}/${f}"
 done
 install -d -o "${user}" -g staff -m 700 "${home}/etc"
@@ -71,6 +71,9 @@ done
 jobs+=(
     "heartbeat|abd-runner-heartbeat|<key>RunAtLoad</key><true/><key>StartInterval</key><integer>300</integer>|"
     "prune|abd-runner-prune|<key>StartCalendarInterval</key><dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>|"
+    # As root: it reaches the engine through sudo as its owner. After the
+    # prune, so the two never run together (the mini's clock is UTC).
+    "cleanup|abd-runner-cleanup|<key>StartCalendarInterval</key><dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>30</integer></dict>|root"
     "image|abd-runner-image|<key>RunAtLoad</key><true/><key>StartInterval</key><integer>3600</integer>|"
     # As root, because it runs abd-mode. launchd never starts it again while
     # a switch it began is still waiting for jobs or an image to finish.
