@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Every minute (launchd): keeps one MySQL for every runner slot's tests
+# (tulox#2403), instead of one per job inside each slot. As the runner account.
+#
+#   abd-runner-mysql           one pass: start, check, replace, clean up
+#   abd-runner-mysql status    container, health, memory and the schemas held
+#
+# Never the dev stack's MySQL. This one is its own container on the shared
+# engine, abd-runner-mysql, with its own volumes. It has no TCP listener:
+# jobs reach it only through a Unix socket in a volume that the supervisor
+# mounts into each runner, so neither the dev stack nor the network sees it.
+#
+# The contract with jobs. The runner container has:
+#   ABD_CI_MYSQL_SOCKET, ABD_CI_MYSQL_USER, ABD_CI_MYSQL_PASSWORD
+# The user can reach only schemas named ci_*. A job creates its own, named
+# ci_<anything>_<unix time it started>, and drops it when it ends. Schemas
+# whose time is over CI_MYSQL_STALE_HOURS old were left by killed jobs and are
+# dropped here. A job must cope with none of the variables being set.
+#
+# Nothing in it is worth keeping, so replacing the container also replaces its
+# data. That happens when it stays unhealthy for a minute, and, once no job
+# holds a schema, when its settings change or CI_MYSQL is turned off.
+set -euo pipefail
+# shellcheck source=lib.sh
+. "$(dirname "$0")/lib.sh"
+
+name="${CONTAINER_NAME}-mysql"
+vol_data="${name}-data"
+
+state() { docker container inspect -f "$1" "${name}" 2>/dev/null || true; }
+
+# As the CI user, inside the container, whose environment has the password.
+sql() { docker exec "${name}" sh -c 'MYSQL_PWD="$CI_PASSWORD" exec mysql -uci -N -B -e "$1"' _ "$1"; }
+
+schemas() { sql "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'ci\\_%'"; }
+
+remove() {
+    docker rm -f "${name}" >/dev/null 2>&1 || true
+    docker volume rm "${vol_data}" >/dev/null 2>&1 || true
+}
+
+if [ "${1:-}" = status ]; then
+    echo "CI_MYSQL=${CI_MYSQL}; container: $(state '{{.State.Status}}, {{.State.Health.Status}}')"
+    [ "$(state '{{.State.Running}}')" = true ] || exit 0
+    docker stats --no-stream --format 'memory {{.MemUsage}}, CPU {{.CPUPerc}}' "${name}"
+    echo "schemas held by jobs:"
+    schemas
+    exit 0
+fi
+
+# The engine being down is the supervisors' business; try again next minute.
+docker info >/dev/null 2>&1 || exit 0
+
+if [ "${CI_MYSQL}" != on ]; then
+    [ -n "$(state '{{.Id}}')" ] || exit 0
+    if [ "$(state '{{.State.Running}}')" = true ] && held="$(schemas)" && [ -n "${held}" ]; then
+        exit 0
+    fi
+    log "CI_MYSQL is ${CI_MYSQL}; removing ${name}"
+    remove
+    exit 0
+fi
+
+if [ ! -s "${CI_MYSQL_PASSWORD_FILE}" ]; then
+    (umask 077 && openssl rand -hex 24 >"${CI_MYSQL_PASSWORD_FILE}")
+    log "wrote a new password to ${CI_MYSQL_PASSWORD_FILE}"
+fi
+CI_PASSWORD="$(cat "${CI_MYSQL_PASSWORD_FILE}")"
+export CI_PASSWORD
+
+# Throughput over durability: a crash loses only test data.
+# performance_schema off saves about 200 MB.
+options=(
+    --skip-networking --mysqlx=0 --skip-name-resolve
+    --innodb-buffer-pool-size="${CI_MYSQL_BUFFER_POOL}"
+    --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=0
+    --innodb-redo-log-capacity=512M --disable-log-bin
+    --performance-schema=0 --max-connections=200
+)
+# A change to anything the container is made from replaces it.
+want="$(printf '%s\n' "${CI_MYSQL_IMAGE}" "${CI_MYSQL_MEMORY}" "${CI_MYSQL_CPUS}" "${CI_PASSWORD}" "${options[@]}" |
+    openssl dgst -sha256 | awk '{ print substr($NF, 1, 16) }')"
+
+create() {
+    remove
+    # The grant is written inside the container because the engine's VM does
+    # not mount this account's home. mysqld makes the socket world-writable.
+    # shellcheck disable=SC2016  # expanded in the container
+    docker run -d --name "${name}" --restart unless-stopped \
+        --label com.abd.github-runner=mysql --label "com.abd.config=${want}" \
+        --memory "${CI_MYSQL_MEMORY}" --memory-swap "${CI_MYSQL_MEMORY}" --cpus "${CI_MYSQL_CPUS}" \
+        -e CI_PASSWORD -e MYSQL_RANDOM_ROOT_PASSWORD=yes \
+        -v "${vol_data}:/var/lib/mysql" \
+        -v "${CI_MYSQL_SOCK_VOLUME}:/var/run/mysqld" \
+        --health-cmd 'MYSQL_PWD="$CI_PASSWORD" mysql -uci -e "SELECT 1"' \
+        --health-interval 10s --health-timeout 10s --health-retries 6 --health-start-period 120s \
+        --entrypoint sh "${CI_MYSQL_IMAGE}" -c '
+            printf "CREATE USER ci@localhost IDENTIFIED BY \"%s\";\nGRANT ALL ON \`ci\\\\_%%\`.* TO ci@localhost;\n" "$CI_PASSWORD" \
+                >/docker-entrypoint-initdb.d/ci.sql
+            exec docker-entrypoint.sh mysqld "$@"' _ "${options[@]}" >/dev/null
+    log "started ${name} (${CI_MYSQL_IMAGE}, ${CI_MYSQL_MEMORY})"
+}
+
+if [ "$(state '{{.State.Running}}')" != true ]; then
+    # Never created, or stopped by hand: Docker restarts it after a crash.
+    create
+    exit 0
+fi
+
+case "$(state '{{.State.Health.Status}}')" in
+    unhealthy)
+        log "${name} has not answered for a minute; replacing it. Jobs using it fail and need a re-run"
+        create
+        exit 0
+        ;;
+    healthy) ;;
+    *) exit 0 ;; # starting
+esac
+
+now="$(date +%s)"
+held=0
+for schema in $(schemas); do
+    started="${schema##*_}"
+    if [[ "${started}" =~ ^[0-9]{10}$ ]] && [ $((now - started)) -gt $((CI_MYSQL_STALE_HOURS * 3600)) ]; then
+        log "dropping ${schema}: older than ${CI_MYSQL_STALE_HOURS} hours, left by a killed job"
+        sql "DROP DATABASE \`${schema}\`"
+    else
+        held=$((held + 1))
+    fi
+done
+
+if [ "$(state '{{index .Config.Labels "com.abd.config"}}')" != "${want}" ] && [ "${held}" -eq 0 ]; then
+    log "settings changed; replacing ${name}"
+    create
+fi
