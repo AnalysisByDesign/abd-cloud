@@ -11,6 +11,11 @@
 # it runs itself on the mini over ssh (ABD_MINI, default
 # abd-admin@abd-dev-001.hale-balance.ts.net). Nothing need be installed there.
 #
+# The MySQL column says what a slot's job is using now: shared (it holds a
+# schema on the shared one), own copy (it started its own), ready (it could use
+# the shared one but has no database), or not offered (the runner was started
+# without the shared one).
+#
 # Read-only and without sudo: it starts, stops and changes nothing. It needs
 # an account in docker-users. It makes no GitHub calls: the queue length is
 # abd-mode-auto's last reading, at most a minute old.
@@ -23,7 +28,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         -n) every="${2:-}"; shift ;;
         --once) once=yes ;;
-        *) sed -n '2,17p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 2 ;;
+        *) sed -n '2,21p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 2 ;;
     esac
     shift
 done
@@ -121,6 +126,10 @@ collect() {
             dk logs --tail 5 "abd-runner-${n}" >"${d}/log-${n}" 2>&1 &
             dk top "abd-runner-${n}" -eo pid,args >"${d}/top-${n}" &
             dk inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "abd-runner-${n}" >"${d}/mounts-${n}" &
+            # The schema the current step was given (Tulox's test-mysql.sh);
+            # nothing else of its environment leaves the container.
+            # shellcheck disable=SC2016  # expanded in the container
+            dk exec "abd-runner-${n}" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null | tr "\0" "\n" | sed -n "s/^CI_SHARED_SCHEMA=//p" | head -1' >"${d}/schema-${n}" &
         done
         for n in $(sed -nE 's/^abd-runner-dind-([0-9]+)\|running.*/\1/p' "${d}/ps"); do
             dk exec "abd-runner-dind-${n}" docker ps --format '{{.Image}}' >"${d}/nested-${n}" &
@@ -238,10 +247,9 @@ runners() {
         else
             state=preparing colour="${amber}"
         fi
-        # Its own copy, when a job started one; else the shared one, if the
-        # supervisor gave this runner the socket.
         if grep -q '^mysql' "${d}/nested-${n}" 2>/dev/null; then db="own copy"
-        elif grep -q abd-ci-mysql "${d}/mounts-${n}" 2>/dev/null; then db=shared
+        elif [ -s "${d}/schema-${n}" ]; then db="${green}shared${off}"
+        elif grep -q abd-ci-mysql "${d}/mounts-${n}" 2>/dev/null; then db="${dim}ready${off}"
         elif [ -e "${d}/mounts-${n}" ]; then db="not offered"; fi
         mem_cell "abd-runner-${n}" 14; runner_mem="${cell}"
         mem_cell "abd-runner-dind-${n}" 14; dind_mem="${cell}"
@@ -250,7 +258,7 @@ runners() {
 }
 
 ci_mysql() {
-    local status used cap now schema started conns count=0
+    local status used cap now schema started conns slot f count=0
     heading "CI MySQL (shared)"
     [ ! -e "${d}/engine-down" ] || { echo "  unknown"; return; }
     status="$(status_of abd-runner-mysql)"
@@ -272,9 +280,13 @@ ci_mysql() {
         count=$((count + 1))
         started="${schema##*_}"
         [[ "${started}" =~ ^[0-9]{10}$ ]] && started="$(ago $((now - started)))" || started='?'
-        printf '  Schema   %-52s %s\n' "${schema}" "${started}"
+        slot='no slot: between steps, or left by a killed job'
+        for f in "${d}"/schema-*; do
+            [ -e "${f}" ] && [ "$(cat "${f}")" = "${schema}" ] && slot="slot ${f##*-}"
+        done
+        printf '  Schema   %-52s %-7s %s\n' "${schema}" "${started}" "${slot}"
     done < <(grep '^schema ' "${d}/mysql" 2>/dev/null)
-    [ "${count}" -gt 0 ] || printf '  Schemas  %snone: no job is using it%s\n' "${dim}" "${off}"
+    [ "${count}" -gt 0 ] || printf '  Schemas  %snone: no job has a database on it now%s\n' "${dim}" "${off}"
 }
 
 dev_stack() {
