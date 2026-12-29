@@ -217,9 +217,12 @@ The rule: in `ci` mode, every slot at its peak at once must fit in the VM, becau
 | Colima VM | 13 |
 | VM system (kernel, dockerd, containerd) | 0.7 |
 | Tulox dev stack (MySQL 1.25, laravel 0.85) | 2.1 |
-| Left for the slots | 10.2 |
-| Per slot, at `CI_SLOTS` = 4: `RUNNER_MEMORY` + `DIND_MEMORY` at most | **2.55** |
+| Shared CI MySQL, at its cap (1.6 seen) | 2.0 |
+| Left for the slots | 8.2 |
+| Per slot, at `CI_SLOTS` = 5 | **1.64** |
 | Swap (absorbs peaks; not counted) | 4 |
+
+**Five slots since 2026-12-29**, when the tests moved to the shared MySQL. Sampled that evening, over 14 covered shards of a full run with no kills: a slot peaks at 1.3 GiB on the shared MySQL, so five fit. A job from a branch without that change still starts its own MySQL and peaks at about 2.0 GiB: a couple at once fit, five would need the swap. Before six: `main` merged into the open branches, `CI_MYSQL_MEMORY` raised to 3g, and five proven on a busy day.
 
 `imagegen` runs `IMAGEGEN_SLOTS` (2), so it stays well inside the VM.
 
@@ -229,11 +232,11 @@ The rule: in `ci` mode, every slot at its peak at once must fit in the VM, becau
 | `RUNNER_MEMORY`, `RUNNER_CPUS` | 2560 MiB, 2 | 1460 MiB | The job's own steps: PHP and Pest, Node |
 | Slot | 3840 MiB (3.75 GiB) | 2042 MiB | A covered Pest shard, peaking at the pcov coverage write |
 
-**The caps do not fit the budget yet.** Four slots at 3.75 GiB is 15 GiB against the 10.2 GiB above. The caps stay as they are until a full covered run is measured. They were raised from 1536m and 2g on 2026-11-29, because covered shards were being killed inside their slot. Cutting them from one small run would trade VM-wide kills for in-slot kills, and the job dies with 137 either way. Until then, Tulox's `max-parallel: 3` for covered jobs, the larger VM and the swap protect against a coincident peak.
+**The caps do not fit the budget yet.** Five slots at 3.75 GiB is 18.75 GiB against the 8.2 GiB above, so it is the measured peaks that fit, not the caps. They were raised from 1536m and 2g on 2026-11-29, because covered shards were being killed inside their slot. Cutting them from one small run would trade VM-wide kills for in-slot kills, and the job dies with 137 either way. Until then, Tulox's `max-parallel: 3` for covered jobs, the larger VM and the swap protect against a coincident peak.
 
 The run seen so far was small: run 51014909201, two covered shards of about 5,900 tests. The release and epic runs that were killed are about four times that size. Since 2026-12-22 Tulox runs each covered job as two processes, and the pcov peak grows with the tests in a process, so a full run's per-process peak may sit near the small run's. That is still to be measured. The 1460 MiB runner peak came from a slot not running a shard. The `pest` coverage-merge job was not sampled at full size.
 
-Next: run `abd-runner-memstats` over a full covered run (a release or epic PR, or a `suite=full` dispatch), and set the caps a margin above its peaks. If four slots then fit 10.2 GiB, keep four; if not, the choice is three slots or a smaller margin.
+Next: run `abd-runner-memstats` over a full covered run (a release or epic PR, or a `suite=full` dispatch), and set the caps a margin above its peaks. They should then fit the budget above; if not, the choice is fewer slots or a smaller margin.
 
 Before and after (2026-12-22, deployed and checked on the mini the same day):
 
@@ -312,7 +315,7 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   docker volume rm abd-runner-docker-1 abd-runner-work-1 abd-runner-sock-1'
 ```
 
-- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 4, Sizing); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` keeps the current mode's slot count, so nothing needs switching after it; `RUNNER_COUNT` only counts before the first switch.
+- **Switch between CI and image generation**: `abd-mode` moves the mini between its two jobs. `ci` stops mflux (the image workers in `MFLUX_WORKERS` first, then the watchdog and server) and runs `CI_SLOTS` slots (default 5, Sizing); `imagegen` drops to `IMAGEGEN_SLOTS` (default 2) and starts mflux, workers last. The workers stop with the server because a job claimed with no server is released, and a release counts as a failed attempt; a worker with no plist is skipped. Slots above the current count are created from slot 1's plist. By default a slot running a job is stopped only once the job ends; `--now` stops it at once and the job needs a re-run. The mode survives a reboot. `install.sh` keeps the current mode's slot count, so nothing needs switching after it; `RUNNER_COUNT` only counts before the first switch.
 
   ```bash
   sudo ./abd-mode status

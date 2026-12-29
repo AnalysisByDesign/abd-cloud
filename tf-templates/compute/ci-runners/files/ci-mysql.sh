@@ -26,7 +26,11 @@ sql() { MYSQL_PWD="$password" mysql -uci --socket="$SOCKET_DIR/mysqld.sock" -N -
     mv "$SOCKET_DIR/password.new" "$SOCKET_DIR/password"
     echo "ci-mysql: ready"
 
-    while sleep "${CLEANUP_SECONDS:-600}"; do
+    # The status line is for abd-aws-monitor: nothing else can see in here
+    while sleep "${CLEANUP_SECONDS:-60}"; do
+        echo "ci-mysql: status memory_mib=$(($(cat /sys/fs/cgroup/memory.current) / 1048576))" \
+            "connections=$(sql "SHOW GLOBAL STATUS LIKE 'Threads_connected'" | cut -f2)" \
+            "schemas=$(sql "SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'ci\_%'" | paste -sd, -)"
         cutoff=$(($(date +%s) - STALE_HOURS * 3600))
         for schema in $(sql "SELECT schema_name FROM information_schema.schemata WHERE schema_name REGEXP '^ci_.*_[0-9]{10}$'"); do
             [ "${schema##*_}" -lt "$cutoff" ] || continue

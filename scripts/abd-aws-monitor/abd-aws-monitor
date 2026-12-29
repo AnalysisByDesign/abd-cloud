@@ -1,0 +1,531 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["boto3>=1.40,<2"]
+# ///
+"""One live view of the abd-wordpress AWS account: the ECS cluster, the CI
+overflow runners and their MySQL, the image fleet, the websites, the shared
+services, alarms and spend. Problems are listed at the top.
+
+  abd-aws-monitor [-n seconds] [--once]
+    -n       seconds between refreshes (default 15)
+    --once   print once and exit: 0 all well, 1 problems found, 2 no answer
+
+Read-only: it only lists and describes. It signs in with aws-vault (profile
+abd_wp, or ABD_AWS_PROFILE) and renews that by itself, or uses the AWS
+credentials already in the environment. Host, task and target states are
+live. Logs are read every minute, metrics every 5 minutes, spend every 15
+(AWS itself is hours behind on spend). Needs uv, which fetches
+boto3 the first time, and aws-vault or credentials.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+REGION = "eu-west-1"
+PROFILE = os.environ.get("ABD_AWS_PROFILE", "abd_wp")
+VPC = "abd-wordpress"
+CLUSTER = f"{VPC}-cluster"
+RUNNER = f"{VPC}-ci-runner"
+RUNNER_LOGS = f"/ecs/{VPC}/ci-runner"
+MYSQL_SERVICE = "ci-runner-mysql"
+FLEET = "poc-tulox-image-fleet"
+GROUPS = {f"{VPC}-ecs-hosts": "ECS hosts", f"{VPC}-ec2-asg": "Old web host", f"{VPC}-nat": "NAT"}
+CI_GROUP = f"{VPC}-ci-hosts"
+
+# When something becomes a problem
+HOST_MIN_FREE_MIB = 150      # on every website host at once: no room for another task
+RUNNER_MAX_MINUTES = 60      # a runner task on one job
+PENDING_MAX_MINUTES = 10     # a runner task still waiting for a host
+RUNNABLE_MAX_MINUTES = 30    # an image job with no machine (the 2026-11-22 runaway)
+FAILED_TASK_MINUTES = 60     # how long a failed task stays listed
+
+COLOUR = {"red": 31, "green": 32, "amber": 33, "dim": 2, "bold": 1}
+use_colour = sys.stdout.isatty() and "NO_COLOR" not in os.environ
+
+
+def paint(name, text):
+    return f"\033[{COLOUR[name]}m{text}\033[0m" if use_colour else str(text)
+
+
+def when(value):
+    """An AWS time (a datetime, ISO text, or epoch seconds or milliseconds) as epoch seconds."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.timestamp()
+    if isinstance(value, (int, float)):
+        return value / 1000 if value > 1e11 else value
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def age(seconds):
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m" if s < 86400 else f"{s // 86400}d"
+
+
+# ---- Reading AWS ----------------------------------------------------------
+
+
+class NoAnswer(Exception):
+    pass
+
+
+class Aws:
+    """Calls AWS, every page of a list, with credentials held in this process only."""
+
+    SERVICES = ("ecs", "elbv2", "batch", "rds", "cloudwatch", "logs", "sts", "budgets", "autoscaling", "ec2")
+
+    def __init__(self):
+        self.clients = {}
+        self.expires = 0
+
+    def sign_in(self):
+        keys, self.expires = {}, float("inf")
+        if not os.environ.get("AWS_ACCESS_KEY_ID"):
+            if not shutil.which("aws-vault"):
+                raise NoAnswer("no AWS credentials in the environment, and aws-vault is not installed")
+            out = subprocess.run(["aws-vault", "export", "--format=json", PROFILE], stdout=subprocess.PIPE, text=True)
+            if out.returncode != 0:
+                raise NoAnswer(f"aws-vault could not sign in to {PROFILE}")
+            c = json.loads(out.stdout)
+            keys = dict(aws_access_key_id=c["AccessKeyId"], aws_secret_access_key=c["SecretAccessKey"], aws_session_token=c.get("SessionToken"))
+            self.expires = when(c["Expiration"]) if c.get("Expiration") else float("inf")
+        session = boto3.Session(region_name=REGION, **keys)
+        config = Config(connect_timeout=5, read_timeout=15, retries={"max_attempts": 2}, max_pool_connections=20)
+        self.clients = {s: session.client(s, config=config) for s in self.SERVICES}
+
+    def expiring(self):
+        return time.time() > self.expires - 120
+
+    def __call__(self, service, operation, **args):
+        client = self.clients[service]
+        try:
+            if client.can_paginate(operation):
+                return client.get_paginator(operation).paginate(**args).build_full_result()
+            return getattr(client, operation)(**args)
+        except (BotoCoreError, ClientError) as e:
+            raise NoAnswer(f"{service} {operation}: {' '.join(str(e).split())[:160]}") from None
+
+
+def chunks(items, size):
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def read_hosts(aws):
+    arns = aws("ecs", "list_container_instances", cluster=CLUSTER)["containerInstanceArns"]
+    return aws("ecs", "describe_container_instances", cluster=CLUSTER, containerInstances=arns)["containerInstances"] if arns else []
+
+
+def read_services(aws):
+    arns = aws("ecs", "list_services", cluster=CLUSTER)["serviceArns"]
+    return [s for c in chunks(arns, 10) for s in aws("ecs", "describe_services", cluster=CLUSTER, services=c)["services"]]
+
+
+def read_tasks(aws, status):
+    arns = aws("ecs", "list_tasks", cluster=CLUSTER, desiredStatus=status)["taskArns"]
+    return [t for c in chunks(arns, 100) for t in aws("ecs", "describe_tasks", cluster=CLUSTER, tasks=c)["tasks"]]
+
+
+def read_targets(aws):
+    groups = aws("elbv2", "describe_target_groups")["TargetGroups"]
+    with ThreadPoolExecutor(8) as pool:
+        health = pool.map(lambda g: aws("elbv2", "describe_target_health", TargetGroupArn=g["TargetGroupArn"])["TargetHealthDescriptions"], groups)
+        return {g["TargetGroupName"]: [h["TargetHealth"]["State"] for h in hs] for g, hs in zip(groups, health)}
+
+
+def read_batch(aws):
+    jobs = {}
+    # Without a status, list-jobs gives only RUNNING
+    states = ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING", "RUNNING", "SUCCEEDED", "FAILED")
+    with ThreadPoolExecutor(4) as pool:
+        for state, found in zip(states, pool.map(lambda s: aws("batch", "list_jobs", jobQueue=FLEET, jobStatus=s)["jobSummaryList"], states)):
+            jobs[state] = found
+    return jobs
+
+
+def read_metrics(aws):
+    db = aws("rds", "describe_db_instances")["DBInstances"]
+    queries = []
+    for i, d in enumerate(db):
+        for name in ("CPUUtilization", "DatabaseConnections", "FreeableMemory"):
+            queries.append({"Id": f"{name[:3].lower()}{i}", "MetricStat": {"Period": 300, "Stat": "Average", "Metric": {
+                "Namespace": "AWS/RDS", "MetricName": name, "Dimensions": [{"Name": "DBInstanceIdentifier", "Value": d["DBInstanceIdentifier"]}]}}})
+    found = {}
+    if queries:
+        end = int(time.time())
+        for r in aws("cloudwatch", "get_metric_data", MetricDataQueries=queries, StartTime=end - 1200, EndTime=end)["MetricDataResults"]:
+            found[r["Id"]] = r["Values"][0] if r["Values"] else None
+    return [dict(name=d["DBInstanceIdentifier"], size=d["DBInstanceClass"], status=d["DBInstanceStatus"],
+                 cpu=found.get(f"cpu{i}"), connections=found.get(f"dat{i}"), memory=found.get(f"fre{i}")) for i, d in enumerate(db)]
+
+
+def read_logs(aws, tasks):
+    """What only the containers know: each runner's job, and each MySQL's schemas."""
+    streams = {}
+    for t in tasks:
+        tid = t["taskArn"].rsplit("/", 1)[-1]
+        if family(t) == RUNNER:
+            streams[tid] = f"runner/runner/{tid}"
+        elif family(t) == f"{RUNNER}-mysql":
+            streams[tid] = f"mysql/mysql/{tid}"
+
+    def last(stream, wanted):
+        try:
+            events = aws("logs", "get_log_events", logGroupName=RUNNER_LOGS, logStreamName=stream, limit=50)["events"]
+        except NoAnswer:
+            return None  # the stream appears with the first line
+        found = [e["message"] for e in events if wanted in e["message"]]
+        return found[-1].split(wanted, 1)[1].strip() if found else None
+
+    with ThreadPoolExecutor(4) as pool:
+        return dict(zip(streams, pool.map(lambda s: last(s, "ci-mysql: status " if s.startswith("mysql") else "Running job: "), streams.values())))
+
+
+def read_budgets(aws):
+    account = aws("sts", "get_caller_identity")["Account"]
+    return aws("budgets", "describe_budgets", AccountId=account).get("Budgets") or []
+
+
+# name: (seconds between readings, reader). 0 is every refresh.
+READERS = {
+    "hosts": (0, read_hosts),
+    "services": (0, read_services),
+    "tasks": (0, lambda a: read_tasks(a, "RUNNING")),
+    "stopped": (0, lambda a: read_tasks(a, "STOPPED")),
+    "groups": (0, lambda a: a("autoscaling", "describe_auto_scaling_groups")["AutoScalingGroups"]),
+    "instances": (0, lambda a: [i for r in a("ec2", "describe_instances", Filters=[{"Name": "instance-state-name", "Values": ["pending", "running", "stopping"]}])["Reservations"] for i in r["Instances"]]),
+    "targets": (0, read_targets),
+    "batch": (0, read_batch),
+    "fleet": (0, lambda a: a("batch", "describe_compute_environments", computeEnvironments=[FLEET])["computeEnvironments"]),
+    "alarms": (0, lambda a: a("cloudwatch", "describe_alarms")["MetricAlarms"]),
+    "database": (300, read_metrics),
+    "budgets": (900, read_budgets),
+}
+
+
+class Collector:
+    def __init__(self, aws):
+        self.aws, self.data, self.read_at, self.errors = aws, {}, {}, {}
+
+    def one(self, name, every, reader):
+        if every and time.time() - self.read_at.get(name, 0) < every:
+            return
+        try:
+            self.data[name] = reader(self.aws)
+            self.read_at[name] = time.time()
+            self.errors.pop(name, None)
+        except (NoAnswer, KeyError, ValueError) as e:
+            self.data.pop(name, None)  # never show an old reading as if it were new
+            self.errors[name] = str(e)
+
+    def refresh(self):
+        with ThreadPoolExecutor(len(READERS)) as pool:
+            list(pool.map(lambda kv: self.one(kv[0], *kv[1]), READERS.items()))
+        self.one("logs", 60, lambda a: read_logs(a, self.data.get("tasks", [])))
+        return dict(self.data, errors=dict(self.errors))
+
+
+# ---- Showing it -----------------------------------------------------------
+
+
+def family(task):
+    return task["taskDefinitionArn"].rsplit("/", 1)[-1].rsplit(":", 1)[0]
+
+
+def short(name):
+    return re.sub(r"^abd-(wordpress|wp)-", "", name)
+
+
+def resource(host, key, name):
+    return next((r["integerValue"] for r in host.get(key, []) if r["name"] == name), 0)
+
+
+def render(d, now):
+    """The readings as (problems, lines)."""
+    problems, out = [], []
+    for name, error in d["errors"].items():
+        problems.append(f"Could not read {name}: {error}")
+
+    def section(title):
+        out.extend(["", paint("bold", title)])
+
+    def missing(*names):
+        if any(n not in d for n in names):
+            out.append("  " + paint("dim", "could not be read"))
+            return True
+        return False
+
+    instances = {i["InstanceId"]: i for i in d.get("instances", [])}
+    host_ec2 = {h["containerInstanceArn"]: h["ec2InstanceId"] for h in d.get("hosts", [])}
+    groups = {g["AutoScalingGroupName"]: g for g in d.get("groups", [])}
+    ci_ids = {i["InstanceId"] for i in groups.get(CI_GROUP, {}).get("Instances", [])}
+
+    def host_line(h):
+        i = instances.get(h["ec2InstanceId"], {})
+        total, free = resource(h, "registeredResources", "MEMORY"), resource(h, "remainingResources", "MEMORY")
+        state = h["status"] if h["agentConnected"] else "NO AGENT"
+        if state != "ACTIVE":
+            problems.append(f"ECS host {h['ec2InstanceId']} is {state}")
+        out.append(f"  {h['ec2InstanceId']}  {i.get('InstanceType', '?'):<11} {i.get('Placement', {}).get('AvailabilityZone', '')[-2:]:<3} "
+                   + paint("green" if state == "ACTIVE" else "red", f"{state:<9}")
+                   + f" {h['runningTasksCount']:>2} tasks   {free:>5} of {total} MiB free   up {age(now - when(i['LaunchTime'])) if i else '?'}")
+        return free
+
+    # -- ECS
+    section(f"ECS cluster ({CLUSTER})")
+    if not missing("hosts", "services", "groups"):
+        web = [h for h in d["hosts"] if h["ec2InstanceId"] not in ci_ids]
+        free = [host_line(h) for h in sorted(web, key=lambda h: h["ec2InstanceId"])]
+        if not web:
+            problems.append("The ECS cluster has no website hosts")
+        elif max(free) < HOST_MIN_FREE_MIB:
+            problems.append(f"No website host has {HOST_MIN_FREE_MIB} MiB free: another task may not fit")
+        cells = []
+        for s in sorted(d["services"], key=lambda s: s["serviceName"]):
+            if s["serviceName"] == MYSQL_SERVICE:
+                continue
+            run, want = s["runningCount"], s["desiredCount"]
+            main = next((x for x in s.get("deployments", []) if x["status"] == "PRIMARY"), {})
+            rollout = main.get("rolloutState")
+            colour = "green"
+            if rollout == "FAILED":
+                colour = "red"
+                problems.append(f"Service {s['serviceName']}: its last deployment failed")
+            elif run < want:
+                since = now - when(main.get("createdAt", now))
+                colour = "amber" if rollout == "IN_PROGRESS" and since < 600 else "red"
+                if colour == "red":
+                    problems.append(f"Service {s['serviceName']} has {run} of {want} tasks running")
+            elif rollout == "IN_PROGRESS":
+                colour = "amber"
+            note = " deploying" if rollout == "IN_PROGRESS" else ""
+            cells.append((f"{s['serviceName']} {run}/{want}{note}", colour))
+        for row in chunks(cells, 3):
+            out.append("  " + "".join(paint(c, f"{t:<34}") for t, c in row).rstrip())
+
+    if "stopped" in d:
+        for t in sorted(d["stopped"], key=lambda t: when(t.get("stoppedAt")) or 0):
+            stopped = when(t.get("stoppedAt"))
+            codes = [c.get("exitCode") for c in t.get("containers", [])]
+            failed = t.get("stopCode") == "TaskFailedToStart" or (t.get("stopCode") == "EssentialContainerExited" and any(codes))
+            if failed and stopped and now - stopped < FAILED_TASK_MINUTES * 60:
+                why = t.get("stoppedReason", "")[:90]
+                code = next((f", exit code {c}" for c in codes if c), "")
+                problems.append(f"Task {short(family(t))} failed {age(now - stopped)} ago{code}: {why}")
+
+    # -- CI overflow
+    section("CI overflow runners")
+    if not missing("groups", "hosts", "tasks", "services"):
+        tasks = [t for t in d["tasks"] if family(t) in (RUNNER, f"{RUNNER}-mysql")]
+        logs = d.get("logs", {})
+        if CI_GROUP not in groups:
+            out.append("  " + paint("dim", "Not built yet: ci.hosts has not been applied"))
+        else:
+            g = groups[CI_GROUP]
+            out.append(f"  Hosts    {len(g['Instances'])} up, {g['DesiredCapacity']} wanted, at most {g['MaxSize']}")
+            joined = [h for h in d["hosts"] if h["ec2InstanceId"] in ci_ids]
+            for h in joined:
+                host_line(h)
+            for i in ci_ids - {h["ec2InstanceId"] for h in joined}:
+                up = now - when(instances[i]["LaunchTime"]) if i in instances else 0
+                out.append(f"  {i}  starting, {age(up)}")
+                if up > PENDING_MAX_MINUTES * 60:
+                    problems.append(f"CI host {i} has been up {age(up)} without joining the cluster")
+        runners = [t for t in tasks if family(t) == RUNNER]
+        for t in sorted(runners, key=lambda t: when(t["createdAt"])):
+            tid = t["taskArn"].rsplit("/", 1)[-1]
+            running = when(t.get("startedAt"))
+            old = now - (running or when(t["createdAt"]))
+            job = logs.get(tid) or ("waiting for a job" if running else "waiting for a host")
+            if running and old > RUNNER_MAX_MINUTES * 60:
+                problems.append(f"Runner task {tid[:8]} has been running {age(old)} ({job})")
+            if not running and old > PENDING_MAX_MINUTES * 60:
+                problems.append(f"Runner task {tid[:8]} has waited {age(old)} to start: no Spot capacity, or its images are slow")
+            out.append(f"  Runner   {tid[:8]}  {t['lastStatus']:<13}{age(old):>6}   {job:<34} {host_ec2.get(t.get('containerInstanceArn'), '-')}")
+        if CI_GROUP in groups and not runners:
+            out.append("  Runner   " + paint("dim", "no tasks: the queue is short, or the trigger is off"))
+        service = next((s for s in d["services"] if s["serviceName"] == MYSQL_SERVICE), None)
+        for t in (t for t in tasks if family(t) != RUNNER):
+            tid = t["taskArn"].rsplit("/", 1)[-1]
+            health = t.get("healthStatus", "UNKNOWN")
+            if health == "UNHEALTHY":
+                problems.append(f"CI MySQL {tid[:8]} is unhealthy")
+            out.append(f"  MySQL    {tid[:8]}  " + paint({"HEALTHY": "green", "UNHEALTHY": "red"}.get(health, "amber"), f"{health:<13}")
+                       + f"{age(now - when(t['createdAt'])):>6}   {host_ec2.get(t.get('containerInstanceArn'), '-')}")
+            status = dict(p.split("=", 1) for p in (logs.get(tid) or "").split() if "=" in p)
+            if status:
+                out.append(f"             {status.get('memory_mib', '?')} MiB, {status.get('connections', '?')} connections")
+                for schema in filter(None, status.get("schemas", "").split(",")):
+                    made = schema.rsplit("_", 1)[-1]
+                    out.append(f"             {schema}  {age(now - int(made)) if made.isdigit() else ''}")
+        if CI_GROUP in groups and service is None:
+            out.append("  MySQL    " + paint("dim", "not built yet: ci.runners has not been applied"))
+
+    # -- Image fleet
+    section("Image fleet (AWS Batch)")
+    if not missing("batch", "fleet", "instances"):
+        jobs = d["batch"]
+        ce = d["fleet"][0] if d["fleet"] else None
+        if ce:
+            r = ce["computeResources"]
+            ok = ce["state"] == "ENABLED" and ce["status"] == "VALID"
+            out.append(f"  Fleet    {ce['state'].lower()}, {r['desiredvCpus']} of {r['maxvCpus']} vCPUs wanted" + ("" if ok else paint("red", f"  {ce['status']}")))
+            if ce["status"] == "INVALID":
+                problems.append(f"The image fleet's compute environment is INVALID: {ce.get('statusReason', '')[:100]}")
+        waiting = sum(len(jobs[s]) for s in ("SUBMITTED", "PENDING", "RUNNABLE", "STARTING"))
+        day = {s: sum(1 for j in jobs[s] if now - when(j.get("stoppedAt") or j["createdAt"]) < 86400) for s in ("SUCCEEDED", "FAILED")}
+        out.append(f"  Jobs     {len(jobs['RUNNING'])} running, {waiting} waiting; last 24h {day['SUCCEEDED']} done, "
+                   + paint("amber" if day["FAILED"] else "dim", f"{day['FAILED']} failed"))
+        for j in jobs["RUNNING"] + jobs["STARTING"] + jobs["RUNNABLE"]:
+            old = now - when(j.get("startedAt") or j["createdAt"])
+            out.append(f"           {j['jobName'][:40]:<41}{j['status'].lower():<10}{age(old):>6}")
+            if j["status"] == "RUNNABLE" and old > RUNNABLE_MAX_MINUTES * 60:
+                problems.append(f"Image job {j['jobName'][:40]} has waited {age(old)} for a machine: check the fleet is not launching and discarding them")
+
+    # -- Machines
+    section("Machines outside the cluster")
+    if not missing("instances", "groups"):
+        in_group = {i["InstanceId"]: n for n, g in groups.items() for i in g["Instances"]}
+        shown = 0
+        for i in sorted(instances.values(), key=lambda i: i["LaunchTime"]):
+            group = in_group.get(i["InstanceId"])
+            if group in (f"{VPC}-ecs-hosts", CI_GROUP):
+                continue
+            name = GROUPS.get(group) or next((t["Value"] for t in i.get("Tags", []) if t["Key"] == "Name"), None) or group or "unnamed"
+            out.append(f"  {name[:34]:<35} {i['InstanceType']:<12} {i.get('InstanceLifecycle', 'on demand'):<10} {i['State']['Name']:<8} up {age(now - when(i['LaunchTime']))}")
+            shown += 1
+        if not shown:
+            out.append("  " + paint("dim", "none"))
+        for n, label in GROUPS.items():
+            g = groups.get(n)
+            up = sum(1 for i in g["Instances"] if i["LifecycleState"] == "InService") if g else 0
+            if g and up < g["MinSize"]:
+                problems.append(f"{label}: {up} of at least {g['MinSize']} in service")
+
+    # -- Sites and shared services
+    section("Websites (healthy targets behind the load balancer)")
+    if not missing("targets"):
+        cells = []
+        for name, states in sorted(d["targets"].items(), key=lambda kv: short(kv[0])):
+            good = states.count("healthy")
+            colour = "green" if states and good == len(states) else "amber" if good else "red"
+            if not good:
+                problems.append(f"{short(name)} has no healthy target: {', '.join(states) or 'none registered'}")
+            cells.append((f"{short(name)} {good}/{len(states)}", colour))
+        for row in chunks(cells, 3):
+            out.append("  " + "".join(paint(c, f"{t:<34}") for t, c in row).rstrip())
+
+    section("Database, alarms and spend")
+    if "database" in d:
+        for b in d["database"]:
+            if b["status"] not in ("available", "backing-up"):
+                problems.append(f"Database {b['name']} is {b['status']}")
+            show = lambda v, f: f.format(v) if v is not None else "?"
+            out.append(f"  Database {b['size']}, " + paint("green" if b["status"] == "available" else "amber", b["status"])
+                       + f", CPU {show(b['cpu'], '{:.0f}%')}, {show(b['connections'], '{:.0f}')} connections, "
+                       + f"{show(b['memory'] / 1048576 if b['memory'] is not None else None, '{:.0f}')} MiB free")
+    if "alarms" in d:
+        # Scaling alarms go off in normal use: they are how a group grows and shrinks
+        alarms = [a for a in d["alarms"] if not a["AlarmName"].startswith("TargetTracking-")]
+        firing = [a["AlarmName"] for a in alarms if a["StateValue"] == "ALARM"]
+        problems.extend(f"Alarm firing: {a}" for a in firing)
+        out.append(f"  Alarms   {len(firing)} of {len(alarms)} firing")
+    for b in sorted(d.get("budgets", []), key=lambda b: b["BudgetName"]):
+        spent = float(b.get("CalculatedSpend", {}).get("ActualSpend", {}).get("Amount", 0))
+        limit = float(b["BudgetLimit"]["Amount"])
+        if spent > limit:
+            problems.append(f"Budget {short(b['BudgetName'])}: ${spent:.2f} spent of ${limit:.2f}")
+        out.append(f"  Spend    {short(b['BudgetName'])}: ${spent:.2f} of ${limit:.2f} ({b['TimeUnit'].lower()}, hours behind)")
+    return problems, out
+
+
+def screen(data, note=""):
+    now = time.time()
+    problems, body = render(data, now)
+    head = [paint("bold", f"abd-wordpress ({REGION})") + time.strftime("  %a %d %b %H:%M:%S") + paint("dim", note)]
+    head += [paint("red", f"! {p}") for p in problems] or [paint("green", "All well")]
+    return problems, head + body
+
+
+def cut(line, width):
+    """The line in at most width visible characters, colours kept."""
+    out, seen = "", 0
+    for part in re.split(r"(\033\[\d+m)", line):
+        if part.startswith("\033["):
+            out += part
+        else:
+            out += part[:max(0, width - seen)]
+            seen += len(part)
+    return out
+
+
+def draw(lines):
+    size = shutil.get_terminal_size((100, 100))
+    if len(lines) >= size.lines:
+        hidden = len(lines) - (size.lines - 2)
+        lines = lines[:size.lines - 2] + [paint("amber", f"... {hidden} more lines: make the window taller")]
+    sys.stdout.write("\033[H" + "".join(cut(x, size.columns) + "\033[K\n" for x in lines) + "\033[J")
+    sys.stdout.flush()
+
+
+def main():
+    p = argparse.ArgumentParser(add_help=False)
+    p.add_argument("-n", type=int, default=15)
+    p.add_argument("--once", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    a = p.parse_args()
+    if a.help:
+        print(__doc__.strip())
+        return 0
+    if a.n < 5:
+        p.error("-n must be at least 5")
+    aws = Aws()
+    collector = Collector(aws)
+    try:
+        aws.sign_in()
+        data = collector.refresh()
+        if len(data["errors"]) >= len(READERS):
+            raise NoAnswer(next(iter(data["errors"].values())))
+        if a.once or not sys.stdout.isatty():
+            problems, lines = screen(data)
+            print("\n".join(lines))
+            return 1 if problems else 0
+        sys.stdout.write("\033[?1049h\033[?25l")
+        try:
+            while True:
+                draw(screen(data, f"  every {a.n}s, Ctrl-C to stop")[1])
+                time.sleep(a.n)
+                if aws.expiring():
+                    sys.stdout.write("\033[?1049l\033[?25h")  # aws-vault may ask for a code
+                    sys.stdout.flush()
+                    aws.sign_in()
+                    sys.stdout.write("\033[?1049h\033[?25l")
+                data = collector.refresh()
+        finally:
+            sys.stdout.write("\033[?25h\033[?1049l")
+            sys.stdout.flush()
+    except NoAnswer as e:
+        print(f"abd-aws-monitor: {e}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
