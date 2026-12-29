@@ -27,6 +27,8 @@ Memory and CPU are capped per container (`DIND_*`, `RUNNER_*`). The engine's cap
 | `com.abd.github-runner.image` | `abd-runner-image` | hourly | Moves `abd/github-runner:host` to the newest runner image in ECR, once it has passed a start check (Operate, Runner image updates) |
 | `com.abd.github-runner.prune` | `abd-runner-prune` | daily 05:00 | Inside each slot's engine: dangling images and week-old build cache; every image when the slot's cache is over `SLOT_CACHE_MAX_GB` or the Mac is short of space; then `fstrim`. On the shared engine only our labelled stopped containers and superseded runner images; never a whole-engine prune |
 | `com.abd.github-runner.cleanup` | `abd-runner-cleanup` (as root) | daily 05:30 | The shared engine's dangling images and day-old build cache; `abd/github-runner` tags other than `host` and `host-previous`; superseded dated tags of `abd/base` and `abd/php` (the two newest per prefix kept); the volumes of retired slots, those above `CI_SLOTS`; idle slots' images over six hours old; runner logs over 50 MB. Never any other volume, never a running container. By hand: `sudo ./abd-runner-cleanup --dry-run`, then without the flag; `--aggressive` after an outage |
+| `com.abd.github-runner.dispatch` | `abd-runner-dispatch` | every 5 min | Starts Tulox's `nightly-epics.yml` daily at 05:07 UTC and `ktlo-weekly.yml` on Wednesdays at 07:07 UTC, once each, trying again for six hours if the mini was off or GitHub refused. These workflows have no `schedule:` of their own, because GitHub ran it hours late. Off while `DISPATCH_REPO` is empty |
+| `com.abd.github-runner.stuck` | `abd-runner-stuck` | every 5 min | Opens one issue per slot that has waited over 30 minutes for disk space, keeps its figures current, and closes it when the slot takes jobs again. Off while `ALERT_REPO` is empty |
 
 launchd uses the mini's local time, which is set to GMT all year, so these are UTC.
 
@@ -86,7 +88,7 @@ sudo -u svc-ghrunner -H bash -lc 'export PATH=/opt/homebrew/bin:$PATH; mkdir -p 
 ### 3. GitHub App (organisation settings, Developer settings, GitHub Apps, New)
 
 - Webhook off. Only on this account.
-- Organisation permissions: **Self-hosted runners: read and write**, **Variables: read and write**. Repository permissions: **Actions: read**, so `abd-mode-auto` can count queued jobs (added 2026-12-18; accept the new permission on the installation after adding it).
+- Organisation permissions: **Self-hosted runners: read and write**, **Variables: read and write**. Repository permissions: **Actions: read and write**, so `abd-mode-auto` can count queued jobs and `abd-runner-dispatch` can start workflows, and **Issues: read and write**, for `abd-runner-stuck` (write added 2026-12-29; accept new permissions on the installation after adding them). Those two scripts ask for tokens limited to one repository and one permission.
 - Install it on the organisation, with access to at least the repositories in the runner group, since those are the ones `abd-mode-auto` reads. Note the App ID and the installation ID (the number at the end of the installation's settings URL).
 - Generate a private key and download it to the laptop.
 
@@ -289,6 +291,13 @@ sudo -u svc-ghrunner -H bash -lc 'export DOCKER_HOST=unix:///Users/svc-colima/.c
   sudo ./abd-mode auto off    # keep the mode you set by hand; `auto on` hands it back
   cat /var/db/abd-mode-auto.last        # the last reading and decision; also in `abd-mode status`
   tail /Users/svc-ghrunner/Library/Logs/abd-runner/automode.log   # switches only
+  ```
+
+- **Scheduled workflows** (2026-12-29): set `DISPATCH_REPO=AnalysisByDesign/tulox` in `abd-runner.env` to have the mini start them, and `ALERT_REPO=AnalysisByDesign/tulox` for the stuck-slot issues. Both are read every five minutes, so no restart is needed. To stop the schedule, empty `DISPATCH_REPO`. If the mini is off all day, start the run by hand with `gh workflow run nightly-epics.yml -R AnalysisByDesign/tulox`.
+
+  ```bash
+  tail /Users/svc-ghrunner/Library/Logs/abd-runner/dispatch.log    # starts and failures only
+  tail /Users/svc-ghrunner/Library/Logs/abd-runner/stuck.log
   ```
 
 - **Fall back to hosted runners**: stop the daemons, or delete `RUNNER_HEARTBEAT`. Workflows switch once the heartbeat is 15 minutes old.

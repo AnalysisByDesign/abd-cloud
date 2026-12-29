@@ -79,7 +79,7 @@ fi
 
 install -d -o root -g wheel -m 755 "${bin}"
 rm -f "${bin}/abd-runner-colima"   # from the separate-VM layout, before 2026-11-11
-for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-mode abd-mode-auto; do
+for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-runner-dispatch abd-runner-stuck abd-mode abd-mode-auto; do
     install -o root -g wheel -m 755 "${src}/${f}" "${bin}/${f}"
 done
 install -d -o "${user}" -g staff -m 700 "${home}/etc"
@@ -163,7 +163,7 @@ keepalive="<key>RunAtLoad</key><true/><key>KeepAlive</key><true/><key>ThrottleIn
 # Daemons of ours that this version does not install (slots are dealt with
 # below, once their jobs have ended). A job installed by hand under our
 # prefix goes too: that is how the clean-up was lost until 2026-12-29.
-keep=" heartbeat prune cleanup image automode "
+keep=" heartbeat prune cleanup image dispatch stuck automode "
 for plist in "${daemons}/${prefix}".*.plist; do
     [ -e "${plist}" ] || continue
     name="$(basename "${plist}" .plist)"
@@ -180,6 +180,9 @@ install_job prune abd-runner-prune "$(daily 5 0)"
 # so the two do not overlap.
 install_job cleanup abd-runner-cleanup "$(daily 5 30)" root
 install_job image abd-runner-image "$(every 3600)"
+# Both do nothing until their repository is set in abd-runner.env.
+install_job dispatch abd-runner-dispatch "$(every 300)"
+install_job stuck abd-runner-stuck "$(every 300)"
 # As root, because it runs abd-mode. launchd never starts it again while a
 # switch it began is still waiting for jobs or an image to finish.
 install_job automode abd-mode-auto "$(every 60)" root

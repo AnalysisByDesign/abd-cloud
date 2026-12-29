@@ -52,8 +52,11 @@ vol_sock="${CONTAINER_NAME}-sock-${slot}"
 sock_dir=/var/run/dind
 slot_docker="unix://${sock_dir}/docker.sock"
 runner_id=""
+# Exists while the slot waits for disk; abd-runner-stuck reads it.
+wait_file="${STATE_DIR:-${HOME}/etc}/disk-wait-${slot}"
 
 cleanup() {
+    rm -f "${wait_file:?}"
     docker rm -f "${name}" "${dind}" >/dev/null 2>&1 || true
     if [ -n "${runner_id}" ]; then
         gh_api "$(gh_token)" DELETE "${GH_SCOPE}/actions/runners/${runner_id}" >/dev/null 2>&1 || true
@@ -178,6 +181,15 @@ check_disk() {
     fi
 }
 
+# Records that the slot is waiting for disk: when the wait began, then the
+# Mac's and the VM's free GB now.
+note_disk_wait() {
+    local since
+    since="$(cut -d' ' -f1 "${wait_file}" 2>/dev/null)" || since=""
+    printf '%s %s %s\n' "${since:-$(date +%s)}" "$(host_free_gb)" "$(vm_free_gb)" >"${wait_file}.new"
+    mv -f "${wait_file}.new" "${wait_file}"
+}
+
 # At boot Colima restarts dockerd while starting; let it settle first.
 wait_for_engine
 
@@ -205,9 +217,13 @@ while true; do
     fi
 
     if ! check_disk; then
-        sleep 300
+        note_disk_wait || log "slot ${slot}: could not record the disk wait"
+        # In the background, so the TERM trap runs at once.
+        sleep 300 &
+        wait $! || true
         continue
     fi
+    rm -f "${wait_file:?}"
 
     # Cache directories exist and belong to the runner; contents are kept.
     if ! docker run --rm --user 0 --entrypoint sh --label "${label}" \
