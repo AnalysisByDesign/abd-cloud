@@ -375,8 +375,18 @@ while true; do
     draw >"${d}/screen"
     # Drawn over the last screen, clearing what is left, so it does not flicker;
     # cut to the window, or the top would scroll away.
+    # The height is read from the terminal itself, each time, so a resize shows:
+    # tput inside $( ) cannot see it and answers 24.
+    rows="$(stty size 2>/dev/null </dev/tty | cut -d' ' -f1)"
+    [ "${rows:-0}" -gt 1 ] || rows=100
+    lines="$(wc -l <"${d}/screen")"
     printf '\e[H'
-    head -n "$(($(tput lines 2>/dev/null || echo 60) - 1))" "${d}/screen" | sed $'s/$/\e[K/'
+    if [ "${lines}" -lt "${rows}" ]; then
+        sed $'s/$/\e[K/' "${d}/screen"
+    else
+        head -n "$((rows - 2))" "${d}/screen" | sed $'s/$/\e[K/'
+        printf '%s... %s more lines: make the window taller%s\e[K\n' "${amber}" "$((lines - rows + 2))" "${off}"
+    fi
     printf '\e[J'
     sleep "${every}" &
     wait $!
