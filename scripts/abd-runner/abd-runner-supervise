@@ -251,6 +251,9 @@ while true; do
 
     # The shared MySQL for tests (abd-runner-mysql): its socket and login. A
     # job that finds none of this starts its own MySQL in the slot.
+    # The setting is read again for each runner, since this process outlives
+    # changes to it.
+    CI_MYSQL="$(unset CI_MYSQL; . "${ABD_RUNNER_ENV}"; echo "${CI_MYSQL:-off}")"
     mysql_args=()
     if [ "${CI_MYSQL}" = on ] && [ -s "${CI_MYSQL_PASSWORD_FILE}" ]; then
         ABD_CI_MYSQL_PASSWORD="$(cat "${CI_MYSQL_PASSWORD_FILE}")"

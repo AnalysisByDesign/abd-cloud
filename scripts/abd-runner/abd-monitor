@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# One live view of the abd-dev-001 mini: the Mac, the Colima VM, the CI runner
+# slots and their jobs, the shared CI MySQL, the Tulox dev stack, image
+# generation, and our launchd jobs. Problems are listed at the top.
+#
+#   abd-monitor [-n seconds] [--once]
+#     -n       seconds between refreshes (default 5)
+#     --once   print once and exit: 0 all well, 1 problems found, 2 no answer
+#
+# Run it on the mini as abd-admin, or anywhere that can ssh there: elsewhere
+# it runs itself on the mini over ssh (ABD_MINI, default
+# abd-admin@abd-dev-001.hale-balance.ts.net). Nothing need be installed there.
+#
+# Read-only and without sudo: it starts, stops and changes nothing. It needs
+# an account in docker-users. It makes no GitHub calls: the queue length is
+# abd-mode-auto's last reading, at most a minute old.
+set -uo pipefail
+
+MINI_HOST=abd-dev-001
+every=5
+once=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -n) every="${2:-}"; shift ;;
+        --once) once=yes ;;
+        *) sed -n '2,17p' "$0" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 2 ;;
+    esac
+    shift
+done
+[[ "${every}" =~ ^[1-9][0-9]*$ ]] || { echo "abd-monitor: -n takes a whole number of seconds" >&2; exit 2; }
+
+if [ "$(hostname -s)" != "${MINI_HOST}" ]; then
+    args="-n ${every}"
+    tty=-t
+    if [ "${once}" = yes ]; then args="${args} --once"; tty=-T; fi
+    # The script travels in the command, which leaves stdin to the terminal.
+    # shellcheck disable=SC2029  # meant to expand here
+    exec ssh "${tty}" -o ConnectTimeout=10 -o LogLevel=ERROR "${ABD_MINI:-abd-admin@abd-dev-001.hale-balance.ts.net}" \
+        "ABD_MONITOR_COLOUR=$([ -t 1 ] && echo 1) exec bash -c \"\$(echo $(base64 <"$0" | tr -d '\n') | base64 -d)\" abd-monitor ${args}"
+fi
+
+export PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export DOCKER_HOST="${DOCKER_HOST:-unix:///Users/svc-colima/.colima/default/docker.sock}"
+export LC_ALL=en_GB.UTF-8
+
+# As abd-runner.env, which this account cannot read.
+HOST_MIN_FREE_GB="${HOST_MIN_FREE_GB:-25}"
+VM_MIN_FREE_GB="${VM_MIN_FREE_GB:-15}"
+JOB_LONG_MINUTES="${JOB_LONG_MINUTES:-45}"
+DAEMONS=/Library/LaunchDaemons
+
+red='' amber='' green='' dim='' bold='' off=''
+if { [ -t 1 ] || [ -n "${ABD_MONITOR_COLOUR:-}" ]; } && [ -z "${NO_COLOR:-}" ]; then
+    red=$'\e[31m' amber=$'\e[33m' green=$'\e[32m' dim=$'\e[2m' bold=$'\e[1m' off=$'\e[0m'
+fi
+
+d="$(mktemp -d)"
+finish() {
+    [ "${once}" = yes ] || printf '\e[?25h\e[?1049l'
+    rm -rf "${d:?}"
+}
+trap finish EXIT
+trap 'exit 0' INT TERM
+
+# macOS has no timeout(1), and a hung engine must not hang the screen.
+limit() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+dk() { limit 10 docker "$@" 2>/dev/null; }
+
+problems=()
+problem() { problems+=("$1"); }
+
+ago() { # seconds
+    local s="$1"
+    if [ "${s}" -lt 60 ]; then echo "${s}s"
+    elif [ "${s}" -lt 3600 ]; then echo "$((s / 60))m"
+    elif [ "${s}" -lt 86400 ]; then echo "$((s / 3600))h$((s % 3600 / 60))m"
+    else echo "$((s / 86400))d$((s % 86400 / 3600))h"; fi
+}
+epoch() { date -j -u -f '%Y-%m-%dT%H:%M:%S' "${1:0:19}" +%s 2>/dev/null || date +%s; }
+
+# "1.2GiB / 2.5GiB" as "<used MiB> <cap MiB>"
+mib() {
+    awk '{ for (i = 1; i <= 3; i += 2) { v = $i + 0; u = $i; gsub(/[0-9.]/, "", u)
+        f = u == "GiB" ? 1024 : u == "MiB" ? 1 : u == "KiB" ? 1 / 1024 : 1 / 1048576
+        printf "%d ", v * f } }' <<<"$1"
+}
+
+# meter <used> <cap> <text>: ten blocks and the text, coloured by how full.
+meter() {
+    local pct=0 n colour="${green}" bar='' i
+    [ "$2" -gt 0 ] && pct=$(($1 * 100 / $2))
+    [ "${pct}" -ge 75 ] && colour="${amber}"
+    [ "${pct}" -ge 90 ] && colour="${red}"
+    n=$(((pct + 5) / 10)); [ "${n}" -gt 10 ] && n=10
+    for ((i = 0; i < 10; i++)); do if [ "${i}" -lt "${n}" ]; then bar+='█'; else bar+='░'; fi; done
+    printf '%s%s%s %s' "${colour}" "${bar}" "${off}" "$3"
+}
+
+heading() { printf '\n%s%s%s\n' "${bold}" "$1" "${off}"; }
+
+# ---- collect: everything at once, each to its own file ----------------------
+
+stat_of() { awk -F'|' -v n="$1" '$1 == n { print $3 }' "${d}/stats"; }
+cpu_of() { awk -F'|' -v n="$1" '$1 == n { print $2 }' "${d}/stats"; }
+status_of() { awk -F'|' -v n="$1" '$1 == n { print $3 }' "${d}/ps"; }
+daemon() { awk -F'|' -v n="$1" '$1 == n { print $2 }' "${d}/launchd"; } # running, waiting or stopped
+
+collect() {
+    local n
+    rm -f "${d}"/*
+    dk ps -a --format '{{.Names}}|{{.State}}|{{.Status}}|{{.Label "com.docker.compose.project"}}' >"${d}/ps" || touch "${d}/engine-down"
+
+    if [ ! -e "${d}/engine-down" ]; then
+        dk stats --no-stream --format '{{.Name}}|{{.CPUPerc}}|{{.MemUsage}}' >"${d}/stats" &
+        # The VM's own memory and disk, seen from a container that shares them.
+        n="$(awk -F'|' '/^abd-runner-(dind-[0-9]+|mysql)\|running/ { print $1; exit }' "${d}/ps")"
+        if [ -n "${n}" ]; then
+            dk exec "${n}" sh -c 'cat /proc/meminfo; df -Pk /etc/hostname | tail -1' >"${d}/vm" &
+        fi
+        for n in $(sed -nE 's/^abd-runner-([0-9]+)\|running.*/\1/p' "${d}/ps"); do
+            dk logs --tail 5 "abd-runner-${n}" >"${d}/log-${n}" 2>&1 &
+            dk top "abd-runner-${n}" -eo pid,args >"${d}/top-${n}" &
+            dk inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "abd-runner-${n}" >"${d}/mounts-${n}" &
+        done
+        for n in $(sed -nE 's/^abd-runner-dind-([0-9]+)\|running.*/\1/p' "${d}/ps"); do
+            dk exec "abd-runner-dind-${n}" docker ps --format '{{.Image}}' >"${d}/nested-${n}" &
+        done
+        if grep -q '^abd-runner-mysql|running' "${d}/ps"; then
+            # shellcheck disable=SC2016  # expanded in the container
+            dk exec abd-runner-mysql sh -c 'MYSQL_PWD="$CI_PASSWORD" exec mysql -uci -N -B -e "
+                SELECT CONCAT(\"schema \", schema_name) FROM information_schema.schemata WHERE schema_name LIKE \"ci\\_%\";
+                SHOW GLOBAL STATUS LIKE \"Threads_connected\""' >"${d}/mysql" &
+        fi
+    fi
+    (
+        for n in "${DAEMONS}"/com.abd.*.plist "${DAEMONS}"/com.tulox*.plist; do
+            [ -e "${n}" ] || continue
+            n="$(basename "${n}" .plist)"
+            launchctl print "system/${n}" 2>/dev/null | awk -v n="${n}" -F' = ' '
+                /^\tstate = / { s = $2 } /^\tlast exit code = / { e = $2 }
+                END { print n "|" (s == "" ? "stopped" : s == "running" ? "running" : "waiting") "|" e }'
+        done
+    ) >"${d}/launchd" &
+    curl -s -m 3 http://127.0.0.1:8188/health >"${d}/mflux" 2>/dev/null &
+    ps axo user=,rss=,pcpu=,etime=,command= | grep '^svc-colima .*Virtualization\.VirtualMachine' | head -1 >"${d}/vmproc" &
+    wait
+    touch "${d}/stats" "${d}/ps"
+}
+
+# ---- draw --------------------------------------------------------------------
+
+mac() {
+    local level free load ncpu disk size swap_used swap_total word
+    level="$(sysctl -n kern.memorystatus_vm_pressure_level)"
+    free="$(memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/ { print $2 }')"
+    load="$(sysctl -n vm.loadavg | awk '{ print $2, $3, $4 }')"
+    ncpu="$(sysctl -n hw.ncpu)"
+    read -r swap_used swap_total < <(sysctl -n vm.swapusage | awk '{ printf "%d %d\n", $6, $3 }')
+    read -r size disk < <(df -Pk /System/Volumes/Data | awk 'NR == 2 { print int($2 / 1048576), int($4 / 1048576) }')
+    case "${level}" in
+        1) word="${green}normal${off}" ;;
+        2) word="${amber}raised${off}" ;;
+        *) word="${red}critical${off}"; problem "The Mac's memory pressure is critical" ;;
+    esac
+    [ "${disk}" -ge "${HOST_MIN_FREE_GB}" ] || problem "The Mac has ${disk} GB of disk free (minimum ${HOST_MIN_FREE_GB}): slots take no jobs"
+    heading "Mac"
+    printf '  Memory   pressure %s, %s free, swap %s of %s MB\n' "${word}" "${free:-?}" "${swap_used}" "${swap_total}"
+    printf '  Load     %s on %s CPUs\n' "${load}" "${ncpu}"
+    printf '  Disk     %s\n' "$(meter $((size - disk)) "${size}" "${disk} GB free of ${size} (minimum ${HOST_MIN_FREE_GB})")"
+}
+
+colima() {
+    local total avail stotal sfree dsize dfree cpu up
+    heading "Colima VM"
+    if [ -e "${d}/engine-down" ]; then
+        problem "The Docker engine does not answer (com.abd.colima is $(daemon com.abd.colima)): no CI, no dev stack"
+        printf '  %sEngine not answering%s\n' "${red}" "${off}"
+        return
+    fi
+    read -r _ _ cpu up _ <"${d}/vmproc" || true
+    printf '  Engine   %sup%s %s, CPU %s%%\n' "${green}" "${off}" "${up:-?}" "${cpu:-?}"
+    if [ ! -s "${d}/vm" ]; then
+        printf '  %sMemory and disk unknown: none of our containers is running%s\n' "${dim}" "${off}"
+        return
+    fi
+    read -r total avail stotal sfree dsize dfree < <(awk '
+        /^MemTotal/ { t = $2 } /^MemAvailable/ { a = $2 } /^SwapTotal/ { st = $2 } /^SwapFree/ { sf = $2 }
+        END { printf "%d %d %d %d %d %d\n", t / 1024, a / 1024, st / 1024, sf / 1024, $2 / 1048576, $4 / 1048576 }' "${d}/vm")
+    printf '  Memory   %s, swap %s of %s MiB\n' \
+        "$(meter $((total - avail)) "${total}" "${avail} MiB available of ${total}")" $((stotal - sfree)) "${stotal}"
+    printf '  Disk     %s\n' "$(meter $((dsize - dfree)) "${dsize}" "${dfree} GB free of ${dsize} (minimum ${VM_MIN_FREE_GB})")"
+    [ "${avail}" -ge 1024 ] || problem "The VM has only ${avail} MiB of memory available: jobs may be killed (exit 137)"
+    [ "${dfree}" -ge "${VM_MIN_FREE_GB}" ] || problem "The VM has ${dfree} GB of disk free (minimum ${VM_MIN_FREE_GB}): slots take no jobs"
+}
+
+# "1201 of 2560" for a container, coloured; a dash when it is not running.
+mem_cell() { # container, width
+    local used cap colour='' text='-'
+    read -r used cap _ < <(mib "$(stat_of "$1")") || true
+    if [ -n "${used:-}" ] && [ "${cap:-0}" -gt 0 ]; then
+        text="${used} of ${cap}"
+        [ $((used * 100 / cap)) -ge 75 ] && colour="${amber}"
+        if [ $((used * 100 / cap)) -ge 90 ]; then
+            colour="${red}"
+            problem "$1 is using ${used} of its ${cap} MiB: close to being killed (exit 137)"
+        fi
+    fi
+    printf -v cell '%s%-*s%s' "${colour}" "$2" "${text}" "${off}"
+}
+
+runners() {
+    local mode auto age n state colour job started took db runner_mem dind_mem now
+    now="$(date +%s)"
+    mode="$(cat /var/db/abd-mode 2>/dev/null || echo unknown)"
+    auto="$(cat /var/db/abd-mode-auto.last 2>/dev/null || echo 'no reading yet')"
+    age=$((now - $(stat -f %m /var/db/abd-mode-auto.last 2>/dev/null || echo "${now}")))
+    heading "CI runners"
+    printf '  Mode     %s%s%s, automatic switching %s\n' "${bold}" "${mode}" "${off}" "$([ -e /var/db/abd-mode-auto.off ] && echo "${amber}off${off}" || echo on)"
+    printf '  Queue    %s\n' "${auto}"
+    # The reading stops while a switch waits for jobs, which can take a while.
+    [ "${age}" -lt 2700 ] || problem "abd-mode-auto has not read the queue for $(ago "${age}")"
+    printf '  %s%-5s %-10s %-26s %-7s %-14s %-14s %s%s\n' "${dim}" Slot State Job For "Runner MiB" "Engine MiB" MySQL "${off}"
+    for n in $(sed -nE 's/^com\.abd\.github-runner\.supervise-([0-9]+)\|.*/\1/p' "${d}/launchd" | sort -n); do
+        job='-' took='-' db='-' colour="${dim}"
+        if [ "$(daemon "com.abd.github-runner.supervise-${n}")" = stopped ]; then
+            state=stopped
+        elif grep -q Runner.Worker "${d}/top-${n}" 2>/dev/null; then
+            state=busy colour="${green}"
+            job="$(sed -nE 's/^.*Z: Running job: //p' "${d}/log-${n}" | tail -1)"
+            started="$(sed -nE 's/^([0-9-]+) ([0-9:]+)Z: Running job: .*/\1T\2/p' "${d}/log-${n}" | tail -1)"
+            if [ -n "${started}" ]; then
+                took=$((now - $(epoch "${started}")))
+                [ "${took}" -lt $((JOB_LONG_MINUTES * 60)) ] || problem "Slot ${n} has been on ${job} for $(ago "${took}")"
+                took="$(ago "${took}")"
+            fi
+        elif [ -e "${d}/top-${n}" ]; then
+            state=idle
+        else
+            state=preparing colour="${amber}"
+        fi
+        # Its own copy, when a job started one; else the shared one, if the
+        # supervisor gave this runner the socket.
+        if grep -q '^mysql' "${d}/nested-${n}" 2>/dev/null; then db="own copy"
+        elif grep -q abd-ci-mysql "${d}/mounts-${n}" 2>/dev/null; then db=shared
+        elif [ -e "${d}/mounts-${n}" ]; then db="not offered"; fi
+        mem_cell "abd-runner-${n}" 14; runner_mem="${cell}"
+        mem_cell "abd-runner-dind-${n}" 14; dind_mem="${cell}"
+        printf '  %-5s %s%-10s%s %-26.26s %-7s %s %s %s\n' "${n}" "${colour}" "${state}" "${off}" "${job:--}" "${took}" "${runner_mem}" "${dind_mem}" "${db}"
+    done
+}
+
+ci_mysql() {
+    local status used cap now schema started conns count=0
+    heading "CI MySQL (shared)"
+    [ ! -e "${d}/engine-down" ] || { echo "  unknown"; return; }
+    status="$(status_of abd-runner-mysql)"
+    if [ -z "${status}" ]; then
+        printf '  %snot running: CI_MYSQL is off, or its first start is still to come%s\n' "${dim}" "${off}"
+        return
+    fi
+    case "${status}" in
+        *'(healthy)'*) status="${green}${status}${off}" ;;
+        *starting*) status="${amber}${status}${off}" ;;
+        *) problem "The shared CI MySQL is not healthy: ${status}"; status="${red}${status}${off}" ;;
+    esac
+    now="$(date +%s)"
+    conns="$(awk '$1 == "Threads_connected" { print $2 - 1 }' "${d}/mysql" 2>/dev/null)"
+    printf '  State    %s, CPU %s, %s connections\n' "${status}" "$(cpu_of abd-runner-mysql)" "${conns:-?}"
+    read -r used cap _ < <(mib "$(stat_of abd-runner-mysql)") || true
+    printf '  Memory   %s\n' "$(meter "${used:-0}" "${cap:-0}" "${used:-?} of ${cap:-?} MiB")"
+    while read -r _ schema; do
+        count=$((count + 1))
+        started="${schema##*_}"
+        [[ "${started}" =~ ^[0-9]{10}$ ]] && started="$(ago $((now - started)))" || started='?'
+        printf '  Schema   %-52s %s\n' "${schema}" "${started}"
+    done < <(grep '^schema ' "${d}/mysql" 2>/dev/null)
+    [ "${count}" -gt 0 ] || printf '  Schemas  %snone: no job is using it%s\n' "${dim}" "${off}"
+}
+
+dev_stack() {
+    local name state status project mem colour seen=no
+    heading "Tulox dev stack"
+    [ ! -e "${d}/engine-down" ] || { echo "  unknown"; return; }
+    while IFS='|' read -r name state status project; do
+        [[ "${project}" == tulox-* ]] || continue
+        seen=yes colour="${green}"
+        if [ "${state}" != running ] || [[ "${status}" == *unhealthy* ]]; then
+            colour="${red}"
+            problem "Dev stack: ${name} is ${status}"
+        fi
+        read -r mem _ < <(mib "$(stat_of "${name}")") || true
+        name="${name#"${project}-"}"
+        printf '  %-18s %s%-26s%s %6s MiB  CPU %s\n' "${name%-1}" "${colour}" "${status}" "${off}" "${mem:-0}" "$(cpu_of "${project}-${name}")"
+    done < <(sort "${d}/ps")
+    if [ "${seen}" = no ]; then
+        printf '  %snot running%s\n' "${red}" "${off}"
+        problem "The Tulox dev stack is not running"
+    fi
+}
+
+imagegen() {
+    local mode label line=''
+    mode="$(cat /var/db/abd-mode 2>/dev/null)"
+    heading "Image generation"
+    for label in com.tuloxmedia.mflux-server com.tuloxmedia.mflux-watchdog $(sed -nE 's/^(com\.tuloxmedia\.mflux-worker-[a-z]+)\|.*/\1/p' "${d}/launchd"); do
+        line="${line:+${line}, }${label##*.} $(daemon "${label}")"
+        if [ "${mode}" = imagegen ] && [ "$(daemon "${label}")" = stopped ]; then
+            problem "The mode is imagegen but ${label##*.} is stopped"
+        fi
+    done
+    printf '  Daemons  %s%s\n' "${line//mflux-/}" "$([ "${mode}" = ci ] && echo "${dim} (stopped is normal in ci mode)${off}")"
+    [ ! -e /Users/Shared/abd-mode/imagegen.paused ] || printf '  Workers  paused for CI\n'
+    [ ! -s "${d}/mflux" ] || printf '  Server   %.90s\n' "$(tr -d '\n' <"${d}/mflux")"
+}
+
+daemons() {
+    local name state code total=0 bad=0
+    while IFS='|' read -r name state code; do
+        case "${name}" in com.tuloxmedia.*) continue ;; esac
+        total=$((total + 1))
+        case "${name}" in
+            *.supervise-*) continue ;; # shown as slots; abd-mode stops some
+        esac
+        if [ "${state}" = stopped ]; then
+            bad=$((bad + 1)); problem "${name} is not loaded"
+        elif [[ "${code}" =~ ^[0-9]+ ]] && [ "${code%%[!0-9]*}" -ne 0 ]; then
+            bad=$((bad + 1)); problem "${name} last exited with ${code}"
+        fi
+    done <"${d}/launchd"
+    heading "launchd jobs"
+    if [ "${bad}" -eq 0 ]; then
+        printf '  %s%s installed, none failing%s\n' "${green}" "${total}" "${off}"
+    else
+        printf '  %s%s of %s failing, listed at the top%s\n' "${red}" "${bad}" "${total}" "${off}"
+    fi
+}
+
+draw() {
+    local p
+    problems=()
+    # Not in a subshell: each section adds to the problems shown above it.
+    { mac; colima; runners; ci_mysql; dev_stack; imagegen; daemons; } >"${d}/body"
+    printf '%s%s%s  %s' "${bold}" "${MINI_HOST}" "${off}" "$(date '+%a %d %b %H:%M:%S')"
+    if [ "${once}" = yes ]; then echo; else printf '  %severy %ss, Ctrl-C to stop%s\n' "${dim}" "${every}" "${off}"; fi
+    if [ "${#problems[@]}" -eq 0 ]; then
+        printf '%sAll well%s\n' "${green}" "${off}"
+    else
+        for p in "${problems[@]}"; do printf '%s! %s%s\n' "${red}" "${p}" "${off}"; done
+    fi
+    cat "${d}/body"
+}
+
+if [ "${once}" = yes ]; then
+    collect
+    draw
+    [ ! -e "${d}/engine-down" ] && [ "${#problems[@]}" -eq 0 ]
+    exit
+fi
+
+printf '\e[?1049h\e[?25lReading %s...' "${MINI_HOST}"
+while true; do
+    collect
+    draw >"${d}/screen"
+    # Drawn over the last screen, clearing what is left, so it does not flicker;
+    # cut to the window, or the top would scroll away.
+    printf '\e[H'
+    head -n "$(($(tput lines 2>/dev/null || echo 60) - 1))" "${d}/screen" | sed $'s/$/\e[K/'
+    printf '\e[J'
+    sleep "${every}" &
+    wait $!
+done
