@@ -197,6 +197,14 @@ def read_logs(aws, tasks):
         return dict(zip(streams, pool.map(lambda s: last(s, "ci-mysql: status " if s.startswith("mysql") else "Running job: "), streams.values())))
 
 
+def read_launches(aws):
+    """The CI host group's latest launch or shutdown; none before ci.hosts is applied."""
+    if not aws("autoscaling", "describe_auto_scaling_groups", AutoScalingGroupNames=[CI_GROUP])["AutoScalingGroups"]:
+        return []
+    found = aws("autoscaling", "describe_scaling_activities", AutoScalingGroupName=CI_GROUP)["Activities"]
+    return sorted(found, key=lambda a: when(a["StartTime"]))[-1:]
+
+
 def read_budgets(aws):
     account = aws("sts", "get_caller_identity")["Account"]
     return aws("budgets", "describe_budgets", AccountId=account).get("Budgets") or []
@@ -211,6 +219,7 @@ READERS = {
     "groups": (0, lambda a: a("autoscaling", "describe_auto_scaling_groups")["AutoScalingGroups"]),
     "instances": (0, lambda a: [i for r in a("ec2", "describe_instances", Filters=[{"Name": "instance-state-name", "Values": ["pending", "running", "stopping"]}])["Reservations"] for i in r["Instances"]]),
     "targets": (0, read_targets),
+    "launches": (30, read_launches),
     "batch": (0, read_batch),
     "fleet": (0, lambda a: a("batch", "describe_compute_environments", computeEnvironments=[FLEET])["computeEnvironments"]),
     "alarms": (0, lambda a: a("cloudwatch", "describe_alarms")["MetricAlarms"]),
@@ -339,6 +348,10 @@ def render(d, now):
         else:
             g = groups[CI_GROUP]
             out.append(f"  Hosts    {len(g['Instances'])} up, {g['DesiredCapacity']} wanted, at most {g['MaxSize']}")
+            # A runner only waits while launches fail, so say why. The next good launch clears it
+            for a in d.get("launches", []):
+                if a["StatusCode"] == "Failed" and len(g["Instances"]) < g["DesiredCapacity"]:
+                    problems.append(f"CI hosts are not starting: {a.get('StatusMessage', 'no reason given')[:150]}")
             joined = [h for h in d["hosts"] if h["ec2InstanceId"] in ci_ids]
             for h in joined:
                 host_line(h)

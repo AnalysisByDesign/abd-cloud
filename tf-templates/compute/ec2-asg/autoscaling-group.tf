@@ -9,9 +9,10 @@ module "autoscaling-group" {
   subnet_ids = local.asg_subnet_ids
 
   # Optional variables
-  launch_template_id      = module.launch_template.id
-  launch_template_version = module.launch_template.latest_version
-  spot_instance_types     = var.asg_spot_instance_types
+  launch_template_id       = module.launch_template.id
+  launch_template_version  = module.launch_template.latest_version
+  spot_instance_types      = var.asg_spot_instance_types
+  spot_allocation_strategy = var.asg_spot_allocation_strategy
 
   min_size                  = var.asg_min_size
   desired_capacity          = local.is_ecs_host ? null : var.asg_desired_capacity

@@ -15,6 +15,7 @@ module "launch_template" {
   ssh_key_name      = format("%s-%s", local.vpc_name, var.asg_ssh_key_name)
   require_public_ip = var.asg_require_public_ip
   iam_profile_id    = aws_iam_instance_profile.ec2-asg.name
+  shutdown_behavior = var.asg_spot_instance_types == null ? "stop" : "terminate"
 
   cpu_credits                          = var.asg_cpu_credits
   metadata_http_tokens                 = var.asg_metadata_http_tokens
