@@ -1,0 +1,252 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["boto3>=1.40,<2"]
+# ///
+"""Starts and stops CI overflow runners in AWS by hand (tulox#2403).
+
+  abd-aws-runners status             runners in AWS, their state and whether they have a job
+  abd-aws-runners start [n]          start n runners (default 1, at most two a host)
+  abd-aws-runners start n --dry-run  say what would start, and start nothing
+  abd-aws-runners keep               start runners while test jobs wait, until Ctrl-C
+  abd-aws-runners keep --dry-run     say each time what it would start, and start nothing
+  abd-aws-runners stop               stop the runners that have no job
+  abd-aws-runners stop --now         stop them all; jobs they are running fail
+  abd-aws-runners setup              make the GitHub runner group, for Tulox only (once)
+
+From no hosts, AWS always starts two, enough for four runners, then adds one at
+a time. So with none up, keep waits for 3 jobs before it starts any.
+
+keep looks every 30 seconds and leaves jobs the mini has a free slot for. It
+starts none for release jobs, and none at all while a deploy is waiting or
+running. After Ctrl-C the runners already started finish by themselves.
+
+Each runner takes one waiting job and ends, or ends after 5 minutes without
+one. The first needs a few minutes for its host to start. Hosts leave by
+themselves about 15 minutes after the last runner. Watch with abd-aws-monitor.
+
+They carry the same labels as the mini's, so they can take ANY waiting Tulox
+job, a deploy included, until deploys have a label of their own.
+
+Uses your gh login (needs admin:org) and aws-vault (abd_wp, or ABD_AWS_PROFILE).
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import boto3
+
+REGION = "eu-west-1"
+PROFILE = os.environ.get("ABD_AWS_PROFILE", "abd_wp")
+ORG = "AnalysisByDesign"
+REPO = "tulox"
+GROUP = "aws-overflow"
+LABELS = ["self-hosted", "linux", "arm64", "abd"]
+CLUSTER = "abd-wordpress-cluster"
+FAMILY = "abd-wordpress-ci-runner"
+HOSTS = "abd-wordpress-ci-hosts"  # the host group and its capacity provider
+WORK = "/home/runner/work"
+PER_HOST = 2
+FIRST_START = 3  # waiting jobs before keep starts any from no hosts: AWS then starts two hosts
+
+
+def die(message):
+    sys.exit(f"abd-aws-runners: {message}")
+
+
+def gh(path, method="GET", body=None):
+    """Calls GitHub. The body and answer can hold credentials, so neither is shown."""
+    cmd = ["gh", "api", "-X", method, path] + (["--input", "-"] if body is not None else [])
+    out = subprocess.run(cmd, input=json.dumps(body) if body is not None else None, capture_output=True, text=True)
+    if out.returncode:
+        die(f"GitHub {method} {path.split('?')[0]}: {out.stderr.strip()[:200]}")
+    return json.loads(out.stdout) if out.stdout.strip() else {}
+
+
+def aws_session():
+    if os.environ.get("AWS_ACCESS_KEY_ID"):
+        return boto3.Session(region_name=REGION)
+    out = subprocess.run(["aws-vault", "export", "--format=json", PROFILE], stdout=subprocess.PIPE, text=True)
+    if out.returncode:
+        die(f"aws-vault could not sign in to {PROFILE}")
+    c = json.loads(out.stdout)
+    return boto3.Session(c["AccessKeyId"], c["SecretAccessKey"], c.get("SessionToken"), region_name=REGION)
+
+
+def tasks(ecs):
+    arns = ecs.list_tasks(cluster=CLUSTER, family=FAMILY, desiredStatus="RUNNING")["taskArns"]
+    return ecs.describe_tasks(cluster=CLUSTER, tasks=arns)["tasks"] if arns else []
+
+
+def hosts(session):
+    """Hosts up, and the most runners there can be: the host group's own limit, two each."""
+    g = session.client("autoscaling").describe_auto_scaling_groups(AutoScalingGroupNames=[HOSTS])["AutoScalingGroups"]
+    if not g:
+        die("ci.hosts has not been applied")
+    return len(g[0]["Instances"]), g[0]["MaxSize"] * PER_HOST
+
+
+def github_runners():
+    return {r["name"]: r for r in gh(f"orgs/{ORG}/actions/runners?per_page=100")["runners"] if r["name"].startswith("aws-")}
+
+
+def group_id():
+    return next((g["id"] for g in gh(f"orgs/{ORG}/actions/runner-groups?per_page=100")["runner_groups"] if g["name"] == GROUP), None)
+
+
+def setup():
+    if group_id():
+        print(f"The runner group {GROUP} already exists.")
+        return
+    repo = gh(f"repos/{ORG}/{REPO}")["id"]
+    gh(f"orgs/{ORG}/actions/runner-groups", "POST", {"name": GROUP, "visibility": "selected", "selected_repository_ids": [repo], "allows_public_repositories": False})
+    print(f"Made the runner group {GROUP}, for {REPO} only.")
+
+
+def start(session, want, dry):
+    ecs = session.client("ecs")
+    group = group_id()
+    if group is None and not dry:
+        die(f"there is no runner group {GROUP}: run 'abd-aws-runners setup' first")
+    running = len(tasks(ecs))
+    most = hosts(session)[1]
+    count = min(want, most - running)
+    if count < 1:
+        die(f"{running} are already in AWS and the most is {most}")
+    asg = session.client("autoscaling").describe_auto_scaling_groups(AutoScalingGroupNames=[HOSTS])["AutoScalingGroups"]
+    sgs = session.client("ec2").describe_security_groups(Filters=[{"Name": "group-name", "Values": [FAMILY]}])["SecurityGroups"]
+    if not asg or not sgs:
+        die("ci.hosts or ci.runners has not been applied")
+    network = {"awsvpcConfiguration": {"subnets": asg[0]["VPCZoneIdentifier"].split(","), "securityGroups": [sgs[0]["GroupId"]], "assignPublicIp": "DISABLED"}}
+    if dry:
+        print(f"Would start {count} ({running} in AWS now), on {HOSTS}, runner group {GROUP}{'' if group else ' (not made yet)'}. Started nothing.")
+        return
+    for i in range(count):
+        name = f"aws-{int(time.time())}-{i + 1}"
+        made = gh(f"orgs/{ORG}/actions/runners/generate-jitconfig", "POST", {"name": name, "runner_group_id": group, "labels": LABELS, "work_folder": WORK})
+        failed = None
+        try:
+            # startedBy ties the task to its GitHub runner
+            out = ecs.run_task(cluster=CLUSTER, taskDefinition=FAMILY, count=1, startedBy=name, networkConfiguration=network,
+                               capacityProviderStrategy=[{"capacityProvider": HOSTS, "weight": 1}],
+                               # Fill one host before using the next, so a spare one empties and leaves
+                               placementStrategy=[{"type": "binpack", "field": "memory"}],
+                               overrides={"containerOverrides": [{"name": "runner", "environment": [{"name": "ACTIONS_RUNNER_JITCONFIG", "value": made["encoded_jit_config"]}]}]})
+            if not out["tasks"]:
+                failed = ", ".join(f.get("reason", "?") for f in out["failures"])
+        except Exception as e:  # the message cannot hold the registration: botocore leaves parameters out
+            failed = f"{type(e).__name__}: {str(e)[:200]}"
+        if failed:
+            gh(f"orgs/{ORG}/actions/runners/{made['runner']['id']}", "DELETE")
+            die(f"could not start {name}: {failed}")
+        print(f"Started {name}, task {out['tasks'][0]['taskArn'].rsplit('/', 1)[-1][:8]}")
+
+
+def status(session):
+    found, known = tasks(session.client("ecs")), github_runners()
+    for t in sorted(found, key=lambda t: t["createdAt"]):
+        r = known.get(t.get("startedBy", ""))
+        job = "has a job" if r and r["busy"] else "waiting for a job" if r and r["status"] == "online" else "not connected"
+        print(f"{t.get('startedBy', '?'):<20} task {t['taskArn'].rsplit('/', 1)[-1][:8]}  {t['lastStatus']:<13} {job}")
+    if not found:
+        print("No runners in AWS.")
+    g = session.client("autoscaling").describe_auto_scaling_groups(AutoScalingGroupNames=[HOSTS])["AutoScalingGroups"]
+    if g:
+        print(f"Hosts: {len(g[0]['Instances'])} up, at most {g[0]['MaxSize']}")
+
+
+def stop(session, now):
+    ecs = session.client("ecs")
+    found = tasks(ecs)
+    for t in found:
+        name = t.get("startedBy", "")
+        r = github_runners().get(name)
+        if r and r["busy"] and not now:
+            print(f"{name} has a job; left to finish (--now stops it)")
+            continue
+        # Its registration first, so no job is given to it while it stops
+        if r and not r["busy"]:
+            gh(f"orgs/{ORG}/actions/runners/{r['id']}", "DELETE")
+        ecs.stop_task(cluster=CLUSTER, task=t["taskArn"], reason="abd-aws-runners stop")
+        print(f"Stopped {name or t['taskArn'].rsplit('/', 1)[-1]}")
+    # Registrations whose task has gone without taking a job
+    live = {t.get("startedBy") for t in found}
+    for name, r in github_runners().items():
+        if name not in live and r["status"] == "offline" and not r["busy"]:
+            gh(f"orgs/{ORG}/actions/runners/{r['id']}", "DELETE")
+            print(f"Removed {name} from GitHub: its task has ended")
+    if not found:
+        print("No runners in AWS.")
+
+
+def demand():
+    """Waiting jobs that want our labels, release jobs left out, and whether a deploy is about."""
+    runs = {}
+    for state in ("queued", "in_progress"):
+        for r in gh(f"repos/{ORG}/{REPO}/actions/runs?status={state}&per_page=100")["workflow_runs"]:
+            runs[r["id"]] = r["path"].split("@")[0].rsplit("/", 1)[-1]
+    waiting = 0
+    for run, workflow in runs.items():
+        if workflow in ("deploy.yml", "release-please.yml"):
+            continue
+        for j in gh(f"repos/{ORG}/{REPO}/actions/runs/{run}/jobs?per_page=100")["jobs"]:
+            waiting += j["status"] == "queued" and set(j["labels"]) == set(LABELS) and j["name"] != "release-merge"
+    return waiting, "deploy.yml" in runs.values()
+
+
+def keep(dry):
+    session, said = aws_session(), None
+    print("Watching for waiting test jobs. Ctrl-C stops; runners already started finish by themselves.")
+    while True:
+        try:
+            waiting, deploy = demand()
+            found = tasks(session.client("ecs"))
+            runners = {r["name"]: r for r in gh(f"orgs/{ORG}/actions/runners?per_page=100")["runners"]}
+            spare = sum(not runners.get(t.get("startedBy", ""), {}).get("busy") for t in found)
+            mini = sum(r["status"] == "online" and not r["busy"] and not n.startswith("aws-") for n, r in runners.items())
+            up, most = hosts(session)
+            want = min(waiting - spare - mini, most - len(found))
+            hold = not up and not found and 0 < want < FIRST_START
+            line = f"{waiting} waiting, {mini} free on the mini, {len(found)} in AWS ({spare} without a job yet)" + ("; a deploy is about, so starting none" if deploy else f"; leaving fewer than {FIRST_START} to the mini" if hold else "")
+            if line != said:
+                print(f"{time.strftime('%H:%M:%S')} {line}", flush=True)
+                said = line
+            if want > 0 and not deploy and not hold:
+                start(session, want, dry)
+        except KeyboardInterrupt:
+            raise
+        except (Exception, SystemExit) as e:  # one bad reading must not end the watch
+            print(f"{time.strftime('%H:%M:%S')} {str(e)[:200]}; trying again", flush=True)
+            if "xpired" in str(e):
+                session = aws_session()
+        time.sleep(30)
+
+
+def main():
+    args = sys.argv[1:]
+    flags = {a for a in args if a.startswith("-")}
+    words = [a for a in args if not a.startswith("-")]
+    allowed = {"status": set(), "start": {"--dry-run"}, "keep": {"--dry-run"}, "stop": {"--now"}, "setup": set()}
+    if not words or words[0] not in allowed or flags - allowed[words[0]] or len(words) > (2 if words[0] == "start" else 1):
+        print(__doc__.strip())
+        sys.exit(0 if flags & {"-h", "--help"} else 64)
+    if words[0] == "setup":
+        return setup()
+    if words[0] == "start":
+        count = words[1] if len(words) > 1 else "1"
+        if not count.isdigit() or int(count) < 1:
+            die("n must be a whole number, 1 or more")
+        return start(aws_session(), int(count), "--dry-run" in flags)
+    if words[0] == "keep":
+        try:
+            return keep("--dry-run" in flags)
+        except KeyboardInterrupt:
+            print("\nStopped watching.")
+            return
+    return status(aws_session()) if words[0] == "status" else stop(aws_session(), "--now" in flags)
+
+
+if __name__ == "__main__":
+    main()

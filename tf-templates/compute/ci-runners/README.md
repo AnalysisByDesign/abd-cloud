@@ -1,6 +1,6 @@
 # template: compute/ci-runners
 
-Overflow CI runners on the ECS cluster (tulox#2403). The mini `abd-dev-001` stays the primary; these take jobs only when its queue is long. Params target: `wordpress-vpc/ci.runners`. The hosts are `wordpress-vpc/ci.hosts` (`compute/ec2-asg`, Spot, zero to two), joined to the cluster by the `ci-hosts` capacity provider in `app.ecs`.
+Overflow CI runners on the ECS cluster (tulox#2403). The mini `abd-dev-001` stays the primary; these take jobs only when its queue is long. Params target: `wordpress-vpc/ci.runners`. The hosts are `wordpress-vpc/ci.hosts` (`compute/ec2-asg`, Spot, zero to four), joined to the cluster by the `ci-hosts` capacity provider in `app.ecs`.
 
 ## Resources Provisioned
 
@@ -15,7 +15,9 @@ Overflow CI runners on the ECS cluster (tulox#2403). The mini `abd-dev-001` stay
 - **The GitHub App key stays on the mini** (Dave, 2026-12-29). Jobs share their task and its privileged engine, so a key here would be readable by any job. The trigger registers each runner and passes the single-use registration by overriding `ACTIONS_RUNNER_JITCONFIG` on the `runner` container. `DescribeTasks` and CloudTrail show overrides, so treat those as sensitive until the job ends. All overrides in one call must fit in 8192 characters, so start one task per call.
 - **A runner that exits unused** stays registered on GitHub, offline, until the trigger or GitHub removes it.
 - **Apply order**: `ci.hosts`, then `app.ecs` (which creates the capacity provider once the host group exists), then this. Nothing runs, and hosts cost nothing, until a task is started.
-- **Memory on an `m7g.large`** (about 7.4 GiB for tasks): two runners at 2560 + 256 MiB reserved and MySQL at 1024 MiB come to 6656 MiB.
+- **Apply this only with no runners up.** A change to MySQL restarts it on every host at once and breaks the tests using it (it did on 2026-12-30). Stop `abd-aws-runners keep`, wait until `abd-aws-runners status` says there are none, then apply.
+- **Runners by hand**, until the trigger exists: `scripts/abd-aws-runners/abd-aws-runners`.
+- **Memory on an `m9g.large` or `m7g.large`** (about 7.4 GiB for tasks): two runners at 2560 + 256 MiB reserved and MySQL at 1024 MiB come to 6656 MiB.
 - **Spot only.** An Auto Scaling group does not fall back to On-Demand. With no Spot capacity, tasks wait and the mini carries on.
 
 <!-- BEGIN_TF_DOCS -->

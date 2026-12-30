@@ -495,3 +495,14 @@ variable "asg_spot_instance_types" {
     error_message = "asg_spot_instance_types must be null or name at least one instance type."
   }
 }
+
+variable "asg_spot_allocation_strategy" {
+  description = "How Spot picks among the instance types. price-capacity-optimized weighs price and spare capacity. capacity-optimized-prioritized prefers the types in the order listed, as far as capacity allows"
+  type        = string
+  default     = "price-capacity-optimized"
+
+  validation {
+    condition     = contains(["price-capacity-optimized", "capacity-optimized", "capacity-optimized-prioritized"], var.asg_spot_allocation_strategy)
+    error_message = "asg_spot_allocation_strategy must be price-capacity-optimized, capacity-optimized or capacity-optimized-prioritized."
+  }
+}

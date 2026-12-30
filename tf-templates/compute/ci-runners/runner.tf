@@ -5,7 +5,7 @@
 # a job gets no AWS credentials from its task.
 #
 # awsvpc mode, so both containers share one network and the ports jobs publish answer on
-# 127.0.0.1. It also limits an m7g.large to two of these tasks (3 network interfaces).
+# 127.0.0.1. It also limits an m9g.large or m7g.large to two of these tasks (3 network interfaces).
 # --------------------------------------------------------------------------------------------
 
 module "log_group" {
