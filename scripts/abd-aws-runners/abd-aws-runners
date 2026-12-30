@@ -21,6 +21,13 @@ keep looks every 30 seconds and leaves jobs the mini has a free slot for. It
 starts none for release jobs, and none at all while a deploy is waiting or
 running. After Ctrl-C the runners already started finish by themselves.
 
+A workflow can limit how many shards of one run go at once (max-parallel).
+GitHub shows the rest as queued but gives them to no runner, and keep cannot
+read the limit. When shards have waited a minute beside an idle runner it takes
+the number running as that run's limit and leaves out the rest. It can start one
+lot of runners for them before it knows; those take the next shards or end. keep
+also removes the GitHub entries of runners that ended without a job.
+
 Each runner takes one waiting job and ends, or ends after 5 minutes without
 one. The first needs a few minutes for its host to start. Hosts leave by
 themselves about 15 minutes after the last runner. Watch with abd-aws-monitor.
@@ -49,6 +56,8 @@ FAMILY = "abd-wordpress-ci-runner"
 HOSTS = "abd-wordpress-ci-hosts"  # the host group and its capacity provider
 WORK = "/home/runner/work"
 PER_HOST = 2
+HELD_AFTER = 60  # seconds a shard waits beside an idle runner before it counts as held back
+TIDY_AFTER = 600  # seconds before the entry of a runner with no task is removed
 FIRST_START = 3  # waiting jobs before keep starts any from no hosts: AWS then starts two hosts
 
 
@@ -157,6 +166,16 @@ def status(session):
         print(f"Hosts: {len(g[0]['Instances'])} up, at most {g[0]['MaxSize']}")
 
 
+def tidy(found, runners, age):
+    """Removes registrations over age seconds old whose task has gone without taking a job."""
+    live = {t.get("startedBy") for t in found}
+    for name, r in runners.items():
+        made = name.split("-")[1] if name.startswith("aws-") else ""
+        if made.isdigit() and time.time() - int(made) >= age and name not in live and r["status"] == "offline" and not r["busy"]:
+            gh(f"orgs/{ORG}/actions/runners/{r['id']}", "DELETE")
+            print(f"Removed {name} from GitHub: its task has ended", flush=True)
+
+
 def stop(session, now):
     ecs = session.client("ecs")
     found = tasks(ecs)
@@ -171,45 +190,79 @@ def stop(session, now):
             gh(f"orgs/{ORG}/actions/runners/{r['id']}", "DELETE")
         ecs.stop_task(cluster=CLUSTER, task=t["taskArn"], reason="abd-aws-runners stop")
         print(f"Stopped {name or t['taskArn'].rsplit('/', 1)[-1]}")
-    # Registrations whose task has gone without taking a job
-    live = {t.get("startedBy") for t in found}
-    for name, r in github_runners().items():
-        if name not in live and r["status"] == "offline" and not r["busy"]:
-            gh(f"orgs/{ORG}/actions/runners/{r['id']}", "DELETE")
-            print(f"Removed {name} from GitHub: its task has ended")
+    tidy(found, github_runners(), 0)
     if not found:
         print("No runners in AWS.")
 
 
 def demand():
-    """Waiting jobs that want our labels, release jobs left out, and whether a deploy is about."""
+    """Jobs that want our labels, release jobs left out, and whether a deploy is about.
+
+    The jobs are grouped by run and job name without its shard, each group with
+    the ids queued and the number running."""
     runs = {}
     for state in ("queued", "in_progress"):
         for r in gh(f"repos/{ORG}/{REPO}/actions/runs?status={state}&per_page=100")["workflow_runs"]:
             runs[r["id"]] = r["path"].split("@")[0].rsplit("/", 1)[-1]
-    waiting = 0
+    groups = {}
     for run, workflow in runs.items():
         if workflow in ("deploy.yml", "release-please.yml"):
             continue
         for j in gh(f"repos/{ORG}/{REPO}/actions/runs/{run}/jobs?per_page=100")["jobs"]:
-            waiting += j["status"] == "queued" and set(j["labels"]) == set(LABELS) and j["name"] != "release-merge"
-    return waiting, "deploy.yml" in runs.values()
+            if set(j["labels"]) == set(LABELS) and j["name"] != "release-merge" and j["status"] in ("queued", "in_progress"):
+                g = groups.setdefault((run, *j["name"].partition(" (")[:2]), {"queued": set(), "running": 0})
+                if j["status"] == "queued":
+                    g["queued"].add(j["id"])
+                else:
+                    g["running"] += 1
+    return groups, "deploy.yml" in runs.values()
+
+
+class Held:
+    """Works out which queued shards GitHub is holding back under their run's max-parallel."""
+
+    def __init__(self):
+        self.idle, self.queued, self.limits = {}, {}, {}
+
+    def look(self, groups, idle, now):
+        """Takes one reading; returns the jobs a runner could take, and those held back."""
+        self.idle = {n: self.idle.get(n, now) for n in idle}
+        self.queued = {i: self.queued.get(i, now) for g in groups.values() for i in g["queued"]}
+        self.limits = {k: v for k, v in self.limits.items() if k in groups}
+        spare = any(now - t >= HELD_AFTER for t in self.idle.values())
+        waiting = held = 0
+        for key, g in groups.items():
+            count = len(g["queued"])
+            # Only shards: nothing limits a job that is not one of a matrix
+            if key[2] and spare and key not in self.limits and any(now - self.queued[i] >= HELD_AFTER for i in g["queued"]):
+                self.limits[key] = g["running"]
+            if key in self.limits:
+                # More running than we thought it allowed: we read it as one ended
+                self.limits[key] = max(self.limits[key], g["running"])
+                count = min(count, self.limits[key] - g["running"])
+            waiting += count
+            held += len(g["queued"]) - count
+        return waiting, held
 
 
 def keep(dry):
-    session, said = aws_session(), None
+    session, said, shards = aws_session(), None, Held()
     print("Watching for waiting test jobs. Ctrl-C stops; runners already started finish by themselves.")
     while True:
         try:
-            waiting, deploy = demand()
+            groups, deploy = demand()
             found = tasks(session.client("ecs"))
             runners = {r["name"]: r for r in gh(f"orgs/{ORG}/actions/runners?per_page=100")["runners"]}
             spare = sum(not runners.get(t.get("startedBy", ""), {}).get("busy") for t in found)
-            mini = sum(r["status"] == "online" and not r["busy"] and not n.startswith("aws-") for n, r in runners.items())
+            idle = [n for n, r in runners.items() if r["status"] == "online" and not r["busy"]]
+            mini = sum(not n.startswith("aws-") for n in idle)
+            waiting, held = shards.look(groups, idle, time.time())
+            if not dry:
+                tidy(found, runners, TIDY_AFTER)
             up, most = hosts(session)
             want = min(waiting - spare - mini, most - len(found))
             hold = not up and not found and 0 < want < FIRST_START
-            line = f"{waiting} waiting, {mini} free on the mini, {len(found)} in AWS ({spare} without a job yet)" + ("; a deploy is about, so starting none" if deploy else f"; leaving fewer than {FIRST_START} to the mini" if hold else "")
+            line = f"{waiting} waiting{f' and {held} held back by their run' if held else ''}, {mini} free on the mini, {len(found)} in AWS ({spare} without a job yet)" + ("; a deploy is about, so starting none" if deploy else f"; leaving fewer than {FIRST_START} to the mini" if hold else "")
             if line != said:
                 print(f"{time.strftime('%H:%M:%S')} {line}", flush=True)
                 said = line
