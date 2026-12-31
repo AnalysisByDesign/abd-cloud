@@ -39,8 +39,10 @@ if [ "$(hostname -s)" != "${MINI_HOST}" ]; then
     tty=-t
     if [ "${once}" = yes ]; then args="${args} --once"; tty=-T; fi
     # The script travels in the command, which leaves stdin to the terminal.
+    # INFO, as ERROR hides Tailscale's sign-in link; the keepalives allow about
+    # two minutes to use it.
     # shellcheck disable=SC2029  # meant to expand here
-    exec ssh "${tty}" -o ConnectTimeout=10 -o LogLevel=ERROR "${ABD_MINI:-abd-admin@abd-dev-001.hale-balance.ts.net}" \
+    exec ssh "${tty}" -o ConnectTimeout=10 -o LogLevel=INFO -o ServerAliveInterval=15 -o ServerAliveCountMax=8 "${ABD_MINI:-abd-admin@abd-dev-001.hale-balance.ts.net}" \
         "ABD_MONITOR_COLOUR=$([ -t 1 ] && echo 1) exec bash -c \"\$(echo $(base64 <"$0" | tr -d '\n') | base64 -d)\" abd-monitor ${args}"
 fi
 
