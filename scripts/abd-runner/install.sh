@@ -79,9 +79,10 @@ fi
 
 install -d -o root -g wheel -m 755 "${bin}"
 rm -f "${bin}/abd-runner-colima"   # from the separate-VM layout, before 2026-11-11
-for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-runner-dispatch abd-runner-stuck abd-runner-mysql abd-mode abd-mode-auto abd-monitor; do
+for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-runner-dispatch abd-runner-stuck abd-runner-mysql abd-mode abd-mode-auto; do
     install -o root -g wheel -m 755 "${src}/${f}" "${bin}/${f}"
 done
+install -o root -g wheel -m 755 "${src}/../monitor/abd-monitor" "${bin}/abd-monitor"
 install -d -o "${user}" -g staff -m 700 "${home}/etc"
 install -d -o "${user}" -g staff -m 755 "${home}/Library/Logs" "${logs}"
 chown "${user}:staff" "${env_file}" "${home}/etc/github-app.pem"

@@ -299,9 +299,9 @@ While it is new, `DIND_MEMORY` keeps room for a job's own MySQL. Lower it only a
 **See everything at once**: `abd-monitor` shows the Mac, the Colima VM, each slot and its job, the shared MySQL and its schemas, the Tulox dev stack, image generation and the launchd jobs, with any problem listed at the top. It is read-only and needs no sudo. Run it from a checkout on the laptop, where it goes over ssh, or on the mini as `abd-admin`:
 
 ```bash
-scripts/abd-runner/abd-monitor                        # laptop; refreshes every 5 seconds, -n to change
+scripts/monitor/abd-monitor                           # laptop; refreshes every 5 seconds, -n to change
 /Users/svc-ghrunner/abd-runner/abd-monitor            # on the mini
-scripts/abd-runner/abd-monitor --once                 # print once; exits 1 if there is a problem
+scripts/monitor/abd-monitor --once                    # print once; exits 1 if there is a problem
 ```
 
 
