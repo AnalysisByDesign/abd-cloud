@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Switches the abd-dev-001 mini between its two jobs (wp-mini-ci-image-gen-swap).
+# Switches the abd-dev-001 mini between its jobs (wp-mini-ci-image-gen-swap).
 #
 #   sudo abd-mode status
 #   sudo abd-mode ci        [--now]   mflux stopped, CI_SLOTS runner slots
 #   sudo abd-mode imagegen  [--now]   IMAGEGEN_SLOTS runner slots, mflux started
+#   sudo abd-mode appbuild  [--now]   CI paused and mflux stopped, for an app build
 #   sudo abd-mode auto      on|off    abd-mode-auto may (on) or may not switch
 #        abd-mode slots               slots the current mode runs (0: never
 #                                     switched), and the most any mode runs
@@ -35,6 +36,12 @@
 # they clear; `abd-mode auto off` stops it switching, so a mode chosen by
 # hand stays.
 #
+# appbuild (tulox, Dave 2027-01-01) gives the mini to one app build. Jobs
+# already running finish, then every slot stays stopped and CI waits in
+# GitHub's queue, deploys and releases included. A build asks for it with a
+# request file, and abd-mode-auto switches in and back out. Switched by hand,
+# it ends the same way unless a build is asking.
+#
 # The choice survives a reboot: stopped LaunchDaemons are disabled as well as
 # booted out, so launchd does not start them again at boot.
 #
@@ -57,6 +64,8 @@ MFLUX_WATCHDOG=com.tuloxmedia.mflux-watchdog
 # the AWS Batch fleet). A worker whose plist is absent is skipped.
 MFLUX_WORKERS="${MFLUX_WORKERS:-com.tuloxmedia.mflux-worker-dev com.tuloxmedia.mflux-worker-dr}"
 STATE_FILE=/var/db/abd-mode
+# The mode an app build interrupted, which abd-mode-auto goes back to.
+PREVIOUS_FILE=/var/db/abd-mode.previous
 AUTO_OFF_FILE=/var/db/abd-mode-auto.off
 AUTO_LAST_FILE=/var/db/abd-mode-auto.last
 LOCK_DIR=/var/run/abd-mode.lock
@@ -74,7 +83,7 @@ log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'abd-mode: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '4,10p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '4,11p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 }
 
@@ -249,6 +258,26 @@ stop_slot() {
     stop_daemon "${SLOT_PREFIX}-${n}"
 }
 
+# Stops every slot for an app build. All are watched together: waiting on one
+# at a time would leave the others taking new jobs meanwhile.
+pause_slots() {
+    local now="$1" top n busy
+    top="$(installed_slots)"
+    while :; do
+        busy=""
+        for ((n = 1; n <= top; n++)); do
+            if [ "${now}" = no ] && loaded "${SLOT_PREFIX}-${n}" && [ "$(slot_state "${n}")" = busy ]; then
+                busy="${busy:+${busy}, }${n}"
+            else
+                stop_daemon "${SLOT_PREFIX}-${n}"
+            fi
+        done
+        [ -n "${busy}" ] || return 0
+        log "slots finishing their jobs: ${busy}"
+        sleep "${POLL_SECONDS}"
+    done
+}
+
 # Runs slots 1..want and stops the rest.
 set_slots() {
     local want="$1" now="$2" top n
@@ -290,6 +319,24 @@ mode_imagegen() {
     log "mode imagegen: ${IMAGEGEN_SLOTS} runner slots, mflux started (the model loads on first use)"
 }
 
+mode_appbuild() {
+    local previous
+    previous="$(cat "${STATE_FILE}" 2>/dev/null || true)"
+    case "${previous}" in
+        ci | imagegen) echo "${previous}" >"${PREVIOUS_FILE}" ;;
+    esac
+    # The workers stop claiming first, so the image in progress finishes
+    # while the slots do.
+    pause_workers
+    pause_slots "$1"
+    drain_images "$1"
+    stop_workers
+    stop_daemon "${MFLUX_WATCHDOG}"
+    stop_daemon "${MFLUX_SERVER}"
+    echo appbuild >"${STATE_FILE}"
+    log "mode appbuild: CI paused, mflux stopped"
+}
+
 slots() {
     local current=0 most="${CI_SLOTS}"
     case "$(cat "${STATE_FILE}" 2>/dev/null)" in
@@ -304,6 +351,7 @@ status() {
     local n top mode
     mode="$(cat "${STATE_FILE}" 2>/dev/null || echo 'unknown (never switched)')"
     echo "Mode        ${mode}"
+    [ "${mode}" = appbuild ] && echo "CI          Paused (app build)"
     top="$(installed_slots)"
     for ((n = 1; n <= top; n++)); do
         printf 'Slot %-6s %s\n' "${n}" "$(slot_state "${n}")"
@@ -337,7 +385,7 @@ done
 case "${cmd}" in
     status) status ;;
     slots) slots ;;
-    ci | imagegen)
+    ci | imagegen | appbuild)
         [ "$(id -u)" -eq 0 ] || die "run with sudo"
         take_lock
         "mode_${cmd}" "${now}"

@@ -77,6 +77,12 @@ if ! dseditgroup -o checkmember -m "${user}" docker-users >/dev/null 2>&1; then
     exit 1
 fi
 
+# Its slots are stopped on purpose; installing would start them.
+if [ "$(cat /var/db/abd-mode 2>/dev/null)" = appbuild ]; then
+    echo "an app build has the mini; run this again when it ends" >&2
+    exit 1
+fi
+
 install -d -o root -g wheel -m 755 "${bin}"
 rm -f "${bin}/abd-runner-colima"   # from the separate-VM layout, before 2026-11-11
 for f in lib.sh abd-runner-supervise abd-runner-heartbeat abd-runner-prune abd-runner-image abd-runner-memstats abd-runner-cleanup abd-runner-dispatch abd-runner-stuck abd-runner-mysql abd-mode abd-mode-auto; do
